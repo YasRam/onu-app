@@ -36,17 +36,19 @@ jobs:
           [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore \
             -storepass android -keypass android -alias androiddebugkey \
             -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          printf 'storeFile=%s\nstorePassword=android\nkeyAlias=androiddebugkey\nkeyPassword=android\n' \
+            "$HOME/.android/debug.keystore" > keystore.properties
 
       - name: Test and build
         run: |
-          gradle testDebugUnitTest assembleDebug --no-daemon \
+          gradle testDebugUnitTest assembleRelease --no-daemon \
             -PbuildCode=$((100 + CODE)) \
             -PghOwner="${{ github.repository_owner }}" -PghRepo="${{ github.event.repository.name }}"
 
       - name: Publish release
         run: |
           code=$((100 + CODE))
-          cp app/build/outputs/apk/debug/app-debug.apk ONU-Manager-HG8145V5.apk
+          cp app/build/outputs/apk/release/app-release.apk ONU-Manager-HG8145V5.apk
           gh release create "v1.2.0-$code" ONU-Manager-HG8145V5.apk --target "$GITHUB_SHA" --latest \
             --title "v1.2.0 (code $code)" \
             --notes "sha256: $(sha256sum ONU-Manager-HG8145V5.apk | cut -d' ' -f1)"
