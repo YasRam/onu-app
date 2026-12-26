@@ -1,56 +1,63 @@
 package com.hg8145v5.manager.data
 
 import android.content.Context
+import java.util.Calendar
 
+/** Turns two readings of a router byte counter into "bytes used in between". */
+object UsageMath {
+    private const val WRAP = 1L shl 32
+
+    /**
+     * The counter restarts from 0 with the router, so after a restart only what it shows now can be
+     * counted. A drop without a restart, from just under 4 GB, is a 32-bit counter rolling over.
+     */
+    fun delta(last: Long, now: Long, elapsedMs: Long, uptimeSec: Long): Long {
+        val rebooted = uptimeSec >= 0 && uptimeSec * 1000 + 60_000 < elapsedMs
+        return when {
+            rebooted -> now
+            now >= last -> now - last
+            last in (WRAP / 4 * 3) until WRAP -> WRAP - last + now
+            else -> now
+        }
+    }
+}
+
+data class Usage(val today: Long, val month: Long)
+
+/** Router-wide usage (download + upload) per local calendar day. */
 class StatsStore(context: Context) {
-    private val p = context.getSharedPreferences("hg8145v5_usage", Context.MODE_PRIVATE)
-    private val dayMs = 86_400_000L
-    private val window = 30L
+    private val p = context.applicationContext
+        .getSharedPreferences("hg8145v5_usage", Context.MODE_PRIVATE)
 
-    fun tick(downNow: Long, upNow: Long): Pair<Long, Long> {
-        val today = nowDay()
+    fun tick(downNow: Long, upNow: Long, uptimeSec: Long): Usage = synchronized(LOCK) {
+        val now = System.currentTimeMillis()
         val lastDown = p.getLong("last_down", -1L)
         val lastUp = p.getLong("last_up", -1L)
-        val lastTs = p.getLong("last_ts", 0L)
-        val gap = nowMs() - lastTs
-        if (lastDown >= 0 && lastUp >= 0 && gap in 0L..48L * dayMs) {
-            if (downNow >= lastDown) add(today, "d", downNow - lastDown)
-            if (upNow >= lastUp) add(today, "u", upNow - lastUp)
+        val e = p.edit()
+        if (lastDown >= 0 && lastUp >= 0) {
+            val gap = now - p.getLong("last_ts", now)
+            val used = UsageMath.delta(lastDown, downNow, gap, uptimeSec) +
+                UsageMath.delta(lastUp, upNow, gap, uptimeSec)
+            val k = "day_${today()}"
+            e.putLong(k, p.getLong(k, 0L) + used)
         }
-        p.edit()
-            .putLong("last_down", downNow)
-            .putLong("last_up", upNow)
-            .putLong("last_ts", nowMs())
-            .apply()
-        return total()
+        e.putLong("last_down", downNow).putLong("last_up", upNow).putLong("last_ts", now).apply()
+        read()
     }
 
-    private fun add(day: Long, key: String, v: Long) {
-        val k = "v_${key}_$day"
-        p.edit().putLong(k, p.getLong(k, 0L) + v).apply()
-    }
-
-    private fun total(): Pair<Long, Long> {
-        val cut = nowDay() - window
-        var d = 0L; var u = 0L
-        val e = p.all.iterator()
-        while (e.hasNext()) {
-            val (k, v) = e.next()
-            if (!k.startsWith("v_")) continue
-            val parts = k.removePrefix("v_").split('_', limit = 2)
-            if (parts.size != 2) continue
-            val day = parts[1].toLongOrNull() ?: continue
-            if (day <= cut) {
-                p.edit().remove(k).apply(); continue
-            }
-            val n = (v as? Long) ?: 0L
-            if (parts[0] == "d") d += n else if (parts[0] == "u") u += n
+    fun read(): Usage {
+        val day = today()
+        val month = p.all.entries.sumOf { (k, v) ->
+            val d = k.removePrefix("day_").toIntOrNull()
+            if (k.startsWith("day_") && d != null && d / 100 == day / 100) v as? Long ?: 0L else 0L
         }
-        return d to u
+        return Usage(p.getLong("day_$day", 0L), month)
     }
 
-    fun clear() = p.edit().clear().apply()
+    /** yyyyMMdd in the phone's time zone. */
+    private fun today(): Int = Calendar.getInstance().let {
+        it.get(Calendar.YEAR) * 10000 + (it.get(Calendar.MONTH) + 1) * 100 + it.get(Calendar.DAY_OF_MONTH)
+    }
 
-    private fun nowMs() = System.currentTimeMillis()
-    private fun nowDay() = nowMs() / dayMs
+    private companion object { val LOCK = Any() }
 }

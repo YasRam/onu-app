@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.hg8145v5.manager.BuildConfig
 import com.hg8145v5.manager.data.CredStore
 import com.hg8145v5.manager.data.Creds
+import com.hg8145v5.manager.data.StatsStore
 import com.hg8145v5.manager.net.AppRelease
 import com.hg8145v5.manager.net.Bloom
 import com.hg8145v5.manager.net.DevStat
@@ -26,6 +27,11 @@ import com.hg8145v5.manager.net.WifiLink
 import com.hg8145v5.manager.net.WlanRadio
 import com.hg8145v5.manager.net.WriteResult
 import com.hg8145v5.manager.net.UpdateCheck
+import com.hg8145v5.manager.net.wifiLan
+import com.hg8145v5.manager.watch.WatchLogic
+import com.hg8145v5.manager.watch.WatchScheduler
+import com.hg8145v5.manager.watch.WatchStore
+import com.hg8145v5.manager.watch.blockError
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
@@ -94,7 +100,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     var fastLogin by mutableStateOf(store.fastLogin); private set
     fun setFast(v: Boolean) {
         fastLogin = v; store.fastLogin = v
-        if (!v) store.clear()
+        if (!v) { store.clear(); if (watchOn) chooseWatch(false) }
     }
     fun clearSaved() { store.clear(); fastLogin = false }
 
@@ -153,6 +159,9 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             val ok = withContext(Dispatchers.IO) { runCatching { api.login() }.getOrDefault(false) }
             if (ok) {
                 if (save) store.save(Creds(ip, user, pass))
+                // from here on, only this very router gets the password again
+                api.pinnedCert = api.seenCert
+                watch.certPin = api.seenCert; watch.rejects = 0
                 loggedIn = true; conn = Conn.Connected; refresh()
             } else { conn = Conn.Disconnected; toast(t("Login failed — check credentials", "فشل الدخول — راجع البيانات")) }
         }
@@ -163,6 +172,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { runCatching { if (api.hasSession()) api.logoutNow() } }
             api.clearSession(); loggedIn = false; conn = Conn.Disconnected; devices.clear(); screen = "home"
             store.clear(); fastLogin = false
+            chooseWatch(false)
             store.deviceCache = ""; lastDevicesFetch = 0L
         }
     }
@@ -203,9 +213,60 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             if (fresh != blocked.toMap()) {
                 blocked.clear(); fresh.forEach { (m, dom) -> blocked[m] = dom }
             }
+            if (watch.enabled) runWatch(list)
         }
         true
     } catch (e: Exception) { false }
+
+    // ---- new-device watch ----
+    private val watch = WatchStore(app)
+    var watchOn by mutableStateOf(watch.enabled); private set
+    var lastCheck by mutableStateOf(watch.lastCheck); private set
+    var strangers by mutableStateOf(0); private set
+
+    private suspend fun runWatch(all: List<Device>) {
+        val live = api.lastLive
+        val blk = blocked.keys.toSet()
+        val ips = wifiLan(getApplication())?.ownIps.orEmpty()
+        strangers = withContext(Dispatchers.IO) { watch.process(live, all, blk, ips) }
+        lastCheck = watch.lastCheck
+    }
+
+    fun chooseWatch(on: Boolean) {
+        if (on && !fastLogin) {
+            toast(t("Sign in with \"Remember for fast login\" on first", "سجّل دخول مع تفعيل «حفظ للدخول السريع» الأول"))
+            return
+        }
+        watch.enabled = on; watchOn = on
+        WatchScheduler.sync(getApplication())
+        if (on) checkNow()
+    }
+
+    fun checkNow() {
+        viewModelScope.launch {
+            toast(t("Checking…", "جاري الفحص…"))
+            val before = watch.lastCheck
+            // an expired session reads as an empty list and is renewed on the way: try once more
+            repeat(2) { if (watch.lastCheck == before) fetchDevices() }
+            toast(when {
+                watch.lastCheck == before -> t("The router did not answer", "الراوتر مردش")
+                strangers > 0 -> t("Unknown devices: ", "أجهزة مش معروفة: ") + strangers
+                else -> t("No new devices", "مفيش أجهزة جديدة")
+            })
+        }
+    }
+
+    /** Back on screen: pick up names and checks made from notifications meanwhile. */
+    fun onResume() {
+        val fresh = watch.labels()
+        if (fresh != deviceAlias.toMap()) { deviceAlias.clear(); deviceAlias.putAll(fresh) }
+        lastCheck = watch.lastCheck
+        usage = stats.read()
+    }
+
+    // ---- router-wide usage per day / month ----
+    private val stats = StatsStore(app)
+    var usage by mutableStateOf(stats.read()); private set
 
     /** Light entrada gate: skip the network when we just fetched (<1 min ago) so switching
      *  Devices tabs / pages never re-downloads the config or blanks the list. */
@@ -223,7 +284,10 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { withSession { api.optic() } }.getOrNull()?.let { rxDbm = it.first; txDbm = it.second }
             runCatching { withSession { api.uptimeSeconds() } }.getOrNull()?.let { if (it >= 0) uptimeSec = it }
-            runCatching { withSession { api.wanBytes() } }.getOrNull()?.let { downBytes = it.first; upBytes = it.second }
+            runCatching { withSession { api.wanBytes() } }.getOrNull()?.let {
+                downBytes = it.first; upBytes = it.second
+                usage = stats.tick(it.first, it.second, uptimeSec)
+            }
             runCatching { withSession { api.serialNumber() } }.getOrNull()?.let { if (!it.isNullOrBlank()) serial = it }
             runCatching { api.productName() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { routerModel = it }
         }
@@ -349,10 +413,8 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
                 // the router answered with an error code — never report this as success
                 is WriteResult.ParamError -> toast(t("Router rejected it (", "الراوتر رفضها (") + r.code + ")")
                 is WriteResult.Denied -> toast(t("Not permitted (", "مرفوض (") + r.code + ")")
-                is WriteResult.Failed -> if (r.reason == "whitelist")
-                    toast(t("MAC filter is in whitelist mode — change it in the router first",
-                            "فلتر الـMAC في وضع whitelist — غيّره من الراوتر أولاً"))
-                    else toast(t("Failed: ", "فشل: ") + r.reason)
+                is WriteResult.Failed -> if (r.reason == "own") toast(t("This is your own phone", "ده موبايلك انت"))
+                    else toast(blockError(lang, r).orEmpty())
             }
         }
     }
@@ -365,13 +427,9 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
 
     fun blockDevice(mac: String, name: String) {
         instant(t("Blocking…", "جاري الحجب…"), t("Device blocked", "تم حجب الجهاز")) {
-            if (api.macFilterIsWhitelist()) WriteResult.Failed("whitelist")
-            else {
-                api.htmlWrite("set.cgi", "InternetGatewayDevice.X_HW_Security", MAC_PAGE,
-                    mapOf("x.MacFilterRight" to "1"))
-                api.htmlWrite("add.cgi", "InternetGatewayDevice.X_HW_Security.MacFilter", MAC_PAGE,
-                    mapOf("x.SourceMACAddress" to mac, "x.DeviceAlias" to name))
-            }
+            val own = wifiLan(getApplication())?.ownIps.orEmpty()
+            if (devices.any { it.mac.equals(mac, true) && WatchLogic.isOwn(it, own) }) WriteResult.Failed("own")
+            else api.blockMac(mac, name)
         }
         viewModelScope.launch { delay(1500); refresh() }
     }
@@ -380,10 +438,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     fun unblockDevice(mac: String) {
         val key = mac.uppercase()
         instant(t("Unblocking…", "جاري فك الحجب…"), t("Device unblocked", "تم فك الحجب")) {
-            val dom = blocked[key]
-                ?: api.macFilterList().firstOrNull { it.mac == key }?.domain
-                ?: return@instant WriteResult.Failed("not found")
-            api.delMacFilter(dom)
+            api.unblockMac(key)
         }
         viewModelScope.launch { delay(1200); refresh() }
     }
@@ -799,7 +854,8 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     /** Custom device name shown in the app only (never written to the router). */
     fun renameDevice(mac: String, alias: String) {
         val key = mac.uppercase()
-        if (alias.isBlank()) deviceAlias.remove(key) else deviceAlias[key] = alias.trim()
+        val name = WatchLogic.cleanName(alias)
+        if (name.isEmpty()) deviceAlias.remove(key) else deviceAlias[key] = name
         store.aliases = deviceAlias.entries.joinToString(",") { "${it.key}=${it.value}" }
     }
 
@@ -913,8 +969,6 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         return if (rx.containsMatchIn(tag)) rx.replace(tag, """$name="$value"""")
         else tag.replaceFirst("/>", """ $name="$value"/>""")
     }
-
-    companion object { private const val MAC_PAGE = "html/bbsp/macfilter/macfilter.asp" }
 
     // JSON cache of the last good device list (android's built-in org.json — no new deps)
     private fun encodeDevices(list: List<Device>): String {

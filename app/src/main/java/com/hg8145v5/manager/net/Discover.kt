@@ -2,9 +2,12 @@ package com.hg8145v5.manager.net
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -31,6 +34,25 @@ fun gatewayIp(context: Context): String? {
             )
         ).hostAddress
     }.getOrNull()
+}
+
+/** The Wi-Fi network the phone is on, whatever Android currently uses as the default network. */
+class WifiLan(val network: Network, val gateway: String?, val ownIps: Set<String>)
+
+fun wifiLan(context: Context): WifiLan? {
+    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+    @Suppress("DEPRECATION")
+    val net = cm.allNetworks.firstOrNull {
+        val c = cm.getNetworkCapabilities(it)
+        c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    } ?: return null
+    val lp = cm.getLinkProperties(net) ?: return null
+    return WifiLan(
+        net,
+        lp.routes.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress,
+        lp.linkAddresses.mapNotNull { it.address.hostAddress }.toSet()
+    )
 }
 
 /**

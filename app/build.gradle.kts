@@ -22,8 +22,8 @@ android {
         applicationId = "com.hg8145v5.manager"
         minSdk = 24
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.1.2"
+        versionCode = (project.findProperty("buildCode") as String?)?.toInt() ?: 15
+        versionName = "1.2.0"
         vectorDrawables { useSupportLibrary = true }
         // auto-update source (GitHub Releases latest). Works for a PUBLIC repo without any
         // token; leave empty to disable. The release "name" must carry " (code N)".
@@ -85,4 +85,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    testImplementation("junit:junit:4.13.2")
 }

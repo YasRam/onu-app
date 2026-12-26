@@ -5,7 +5,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
@@ -98,6 +100,13 @@ class RouterApi(
     private var password: String = ""
 ) {
     private val base = "https://$host"
+    /** When set, only a server presenting this certificate (SHA-256) is talked to. */
+    @Volatile var pinnedCert: String? = null
+    /** SHA-256 of the certificate the last server presented. */
+    @Volatile var seenCert: String? = null; private set
+    /** True when the router answered the last login but gave no session (wrong password, or busy). */
+    @Volatile var loginRejected = false; private set
+
     private var sessionCookie: String? = null   // e.g. "Cookie=sid=<hash>:Language:english:id=1"
 
     // Sockets can be pinned to the Wi-Fi network; otherwise Android may route our requests to
@@ -145,7 +154,7 @@ class RouterApi(
     // ---- login (3-step challenge) ----
     /** @return true on success (Set-Cookie received). */
     fun login(): Boolean {
-        sessionCookie = null
+        sessionCookie = null; loginRejected = false
         val token = post("/asp/GetRandCount.asp", body = FormBody.Builder().build(),
             cookie = "Cookie=body:english:id=-1", raw = true)
             ?.let { stripBom(it).trim() } ?: return false
@@ -170,6 +179,7 @@ class RouterApi(
                 sessionCookie = setCookie.substringBefore(';').trim()
                 return true
             }
+            loginRejected = true
         }
         return false
     }
@@ -208,12 +218,19 @@ class RouterApi(
 
     private var lastFullDevFetch = 0L
 
+    /** The router's own live table as last read by [getDevices], without the config history. */
+    @Volatile var lastLive: List<Device> = emptyList(); private set
+
+    /** Live table only. Unlike [getDevices] a failed read throws instead of looking empty. */
+    fun liveDevices(): List<Device> = parseDevices(getPage(DEVICES_PAGE))
+
     /** All known LAN devices — live + history, deduped by MAC (exact TEDATA format).
      *  Live rows come from GetLanUserDevInfo.asp; previously-connected-but-now-forgotten
      *  devices are filled in from <hostsInstance> in a read-only config download (cached). */
     fun getDevices(): List<Device> {
         val out = LinkedHashMap<String, Device>()
-        for (d in parseDevicePage("html/bbsp/common/GetLanUserDevInfo.asp")) out[d.mac] = d
+        lastLive = parseDevicePage(DEVICES_PAGE)
+        for (d in lastLive) out[d.mac] = d
         // The router's live table only remembers ~8 recent rows. Its full connection history
         // lives in <hostsInstance> inside hw_ctree.xml — merge those in (best-effort) so
         // previously-connected devices stay visible even after the router forgets them.
@@ -263,6 +280,10 @@ class RouterApi(
 
     private fun parseDevicePage(page: String): List<Device> {
         val html = runCatching { getPage(page) }.getOrElse { return emptyList() }
+        return parseDevices(html)
+    }
+
+    private fun parseDevices(html: String): List<Device> {
         val out = LinkedHashMap<String, Device>()   // dedupe by MAC
         val rx = Regex("""new\s+USERDevice(?:New)?\((.*?)\)""")
         for (m in rx.findAll(html)) {
@@ -412,11 +433,31 @@ class RouterApi(
         }
     }
 
-    /** Read the MAC-filter mode so we never risk a whitelist lock-out. true = whitelist. */
-    fun macFilterIsWhitelist(): Boolean {
-        val html = runCatching { getPage("html/bbsp/macfilter/macfilter.asp") }.getOrNull() ?: return false
-        val m = Regex("""var\s+WhiteList\s*=\s*(\d)""").find(html)?.groupValues?.get(1)
-        return m == "1"
+    /**
+     * Block a device. Turning the filter on while it is a whitelist would cut off everybody, so
+     * nothing is written unless the page clearly says it is a blacklist.
+     */
+    fun blockMac(mac: String, name: String): WriteResult {
+        when (macFilterIsWhitelist(getPage(MAC_FILTER_PAGE))) {
+            true -> return WriteResult.Failed("whitelist")
+            null -> return WriteResult.Failed("mode")
+            false -> {}
+        }
+        val key = mac.uppercase()
+        val on = htmlWrite("set.cgi", "InternetGatewayDevice.X_HW_Security", MAC_FILTER_PAGE,
+            mapOf("x.MacFilterRight" to "1"))
+        if (on !is WriteResult.Success || macFilterList().any { it.mac == key }) return on
+        val add = htmlWrite("add.cgi", "InternetGatewayDevice.X_HW_Security.MacFilter", MAC_FILTER_PAGE,
+            mapOf("x.SourceMACAddress" to key, "x.DeviceAlias" to name))
+        if (add !is WriteResult.Success) return add
+        return if (macFilterList().any { it.mac == key }) add else WriteResult.Failed("not applied")
+    }
+
+    /** Remove a device from the block list. Already absent counts as done. */
+    fun unblockMac(mac: String): WriteResult {
+        val dom = macFilterList().firstOrNull { it.mac == mac.uppercase() }?.domain
+            ?: return WriteResult.Success
+        return delMacFilter(dom)
     }
 
     /** Upload an edited hw_ctree.xml (reboots the router). true if accepted. */
@@ -829,7 +870,13 @@ class RouterApi(
     private fun buildTrustAllClient(connect: Long, read: Long): OkHttpClient {
         val trustAll = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull() ?: throw CertificateException("no certificate")
+                val hash = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                    .joinToString("") { "%02x".format(it) }
+                seenCert = hash
+                if (pinnedCert != null && pinnedCert != hash) throw CertificateException("not the home router")
+            }
             override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
         }
         val ssl = SSLContext.getInstance("TLS").apply {
@@ -845,6 +892,17 @@ class RouterApi(
     }
 
     companion object {
+        /**
+         * true = whitelist, false = blacklist, null = the page did not say.
+         * Firmwares name the variable either WhiteList or Mode; 1 means whitelist in both.
+         */
+        fun macFilterIsWhitelist(html: String): Boolean? {
+            val v = Regex("""\b(?:WhiteList|Mode)\s*=\s*['"]?([01])\b""").findAll(html)
+                .map { it.groupValues[1] }.toList()
+            return if (v.isEmpty()) null else "1" in v
+        }
+
+        const val DEVICES_PAGE = "html/bbsp/common/GetLanUserDevInfo.asp"
         const val MAC_FILTER_PAGE = "html/bbsp/macfilter/macfilter.asp"
         const val WLAN_PAGE = "html/amp/wlanbasic/WlanBasic.asp"
         const val DEV_DETAIL_PAGE = "html/bbsp/userdevinfo/userdetdevinfo.asp"

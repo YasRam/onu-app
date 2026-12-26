@@ -2,7 +2,12 @@
 
 package com.hg8145v5.manager.ui
 
+import android.Manifest
+import android.os.Build
+import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -57,6 +62,7 @@ import com.hg8145v5.manager.net.fetchRouterModel
 import com.hg8145v5.manager.net.gatewayIp
 import com.hg8145v5.manager.vm.Conn
 import com.hg8145v5.manager.vm.RouterViewModel
+import com.hg8145v5.manager.watch.WatchNotifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -808,6 +814,11 @@ private fun uptimeHuman(sec: Long, lang: String): String {
                 MiniStat(Modifier.weight(1f), WIcon.download, s("Download", "التنزيل"), bytesHuman(vm.downBytes), tk.accent, tk.accentSoft)
                 MiniStat(Modifier.weight(1f), WIcon.upload, s("Upload", "الرفع"), bytesHuman(vm.upBytes), tk.indigo, tk.indigoSoft)
             }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                MiniStat(Modifier.weight(1f), WIcon.sun, s("Today (est.)", "النهارده (تقريبي)"), bytesHuman(vm.usage.today), tk.good, tk.goodSoft)
+                MiniStat(Modifier.weight(1f), WIcon.moon, s("This month (est.)", "الشهر ده (تقريبي)"), bytesHuman(vm.usage.month), tk.warn, tk.warnSoft)
+            }
         }
     }
 }
@@ -1263,6 +1274,8 @@ private fun MoreScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
                 SmallSwitch(checked = led, onCheckedChange = { led = it; vm.setLed(off = !it) })
             }
         }
+        SectionHeader(s("New device alerts", "إشعار الأجهزة الجديدة"), null)
+        WatchCard(vm)
         SectionHeader(s("Appearance", "المظهر"), null)
         PanelCard { Column(Modifier.padding(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1329,6 +1342,44 @@ private fun MoreScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
         DangerButton(s("Sign out", "تسجيل الخروج")) { vm.logout() }
         Spacer(Modifier.height(4.dp))
         VersionFooter()
+    }
+}
+
+@Composable private fun WatchCard(vm: RouterViewModel) {
+    val tk = tk()
+    val ctx = LocalContext.current
+    fun s(en: String, ar: String) = tr(vm.lang, en, ar)
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) vm.chooseWatch(true)
+        else vm.toast = s("Allow notifications for this app in Android settings",
+            "اسمح بالإشعارات للتطبيق من إعدادات أندرويد")
+    }
+    PanelCard {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
+                .background(if (vm.watchOn) tk.goodSoft else tk.surface3), Alignment.Center) {
+                Icon(WIcon.shield, null, tint = if (vm.watchOn) tk.good else tk.ink3, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(s("Alert me about new devices", "نبهني لما جهاز جديد يدخل"), fontFamily = tk.ui,
+                    fontWeight = FontWeight.W600, fontSize = 14.sp, color = tk.ink)
+                Text(s("Every 12 hours and when you join home Wi-Fi", "كل 12 ساعة ولما تتصل بواي فاي البيت"),
+                    fontFamily = tk.ui, fontSize = 12.sp, color = tk.ink2)
+            }
+            SmallSwitch(checked = vm.watchOn, onCheckedChange = { on ->
+                if (on && Build.VERSION.SDK_INT >= 33 && !WatchNotifier.canNotify(ctx))
+                    ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else vm.chooseWatch(on)
+            })
+        }
+        if (vm.watchOn) {
+            Divider2()
+            RowAction(WIcon.search, s("Check now", "افحص دلوقتي"),
+                s("Last check: ", "آخر فحص: ") + if (vm.lastCheck == 0L) "—"
+                    else DateUtils.getRelativeTimeSpanString(vm.lastCheck),
+                tk.accent, tk.accentSoft) { vm.checkNow() }
+        }
     }
 }
 
