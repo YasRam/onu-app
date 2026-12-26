@@ -253,7 +253,11 @@ private fun LoginScreen(vm: RouterViewModel) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             SmallSwitch(checked = fast, onCheckedChange = { v ->
                 fast = v
-                if (v) { vm.setFast(true); vm.login(ip.trim(), user.trim(), pass) }
+                if (v) {
+                    vm.setFast(true)
+                    // switched on before typing: an empty password would only count as a failed login
+                    if (pass.isNotBlank()) vm.login(ip.trim(), user.trim(), pass)
+                }
                 else { vm.setFast(false); vm.clearSaved() }
             })
             Spacer(Modifier.width(10.dp))
@@ -267,8 +271,12 @@ private fun LoginScreen(vm: RouterViewModel) {
         PrimaryButton(
             text = if (vm.conn == Conn.Connecting) s("Connecting…", "جاري الاتصال…") else s("Connect", "اتصال"),
             icon = null, loading = vm.conn == Conn.Connecting,
-            enabled = vm.conn != Conn.Connecting
+            enabled = vm.conn != Conn.Connecting && pass.isNotBlank()
         ) { vm.login(ip.trim(), user.trim(), pass) }
+        if (vm.loginError.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(vm.loginError, fontFamily = tk.ui, fontSize = 12.sp, color = tk.bad, textAlign = TextAlign.Center)
+        }
         Spacer(Modifier.height(20.dp))
         Text(s("Direct local HTTPS connection to your router", "اتصال محلي مباشر بالراوتر عبر HTTPS"),
             fontFamily = tk.ui, fontSize = 11.sp, color = tk.ink3, textAlign = TextAlign.Center)

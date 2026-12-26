@@ -106,6 +106,8 @@ class RouterApi(
     @Volatile var seenCert: String? = null; private set
     /** True when the router answered the last login but gave no session (wrong password, or busy). */
     @Volatile var loginRejected = false; private set
+    /** Why the last login failed, for the login screen. Never holds the password or a session. */
+    @Volatile var loginNote = ""; private set
 
     private var sessionCookie: String? = null   // e.g. "Cookie=sid=<hash>:Language:english:id=1"
 
@@ -154,11 +156,11 @@ class RouterApi(
     // ---- login (3-step challenge) ----
     /** @return true on success (Set-Cookie received). */
     fun login(): Boolean {
-        sessionCookie = null; loginRejected = false
+        sessionCookie = null; loginRejected = false; loginNote = "no answer"
         val token = post("/asp/GetRandCount.asp", body = FormBody.Builder().build(),
             cookie = "Cookie=body:english:id=-1", raw = true)
             ?.let { stripBom(it).trim() } ?: return false
-        if (token.length < 16) return false
+        if (token.length < 16) { loginNote = "no login token (${token.length})"; return false }
 
         val pwB64 = Base64.getEncoder().encodeToString(password.toByteArray(Charsets.UTF_8))
         val form = FormBody.Builder()
@@ -174,12 +176,18 @@ class RouterApi(
             .post(form)
             .build()
         client.newCall(req).execute().use { resp ->
-            val setCookie = resp.headers("Set-Cookie").firstOrNull { it.contains("sid=") }
+            val cookies = resp.headers("Set-Cookie") + resp.headers("Set-Cookie2")
+            val setCookie = cookies.firstOrNull { it.contains("sid=") }
             if (setCookie != null) {
                 sessionCookie = setCookie.substringBefore(';').trim()
                 return true
             }
             loginRejected = true
+            // the counters the router's own page uses to say "wrong password" or "locked, wait"
+            val page = resp.body?.string().orEmpty()
+            val vars = Regex("""var\s+(\w*(?:Fail|Lock|Times|Err)\w*)\s*=\s*['"]?(-?\d{1,5})\b""").findAll(page)
+                .map { it.groupValues[1] + "=" + it.groupValues[2] }.distinct().take(6).joinToString(" ")
+            loginNote = "HTTP ${resp.code}, cookies ${cookies.size}, ${page.length} B $vars".trim()
         }
         return false
     }

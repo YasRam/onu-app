@@ -149,9 +149,12 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     private fun toast(s: String) { toast = s }
 
     // ---- session ----
+    /** Reason of the last failed login, shown on the login screen. */
+    var loginError by mutableStateOf(""); private set
+
     fun login(ip: String, user: String, pass: String) {
         val save = store.fastLogin
-        conn = Conn.Connecting
+        conn = Conn.Connecting; loginError = ""
         api = RouterApi(ip, user, pass)
         routerHost = ip
         api.useSockets(net.socketFactory())
@@ -163,7 +166,12 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
                 api.pinnedCert = api.seenCert
                 watch.certPin = api.seenCert; watch.rejects = 0
                 loggedIn = true; conn = Conn.Connected; refresh()
-            } else { conn = Conn.Disconnected; toast(t("Login failed — check credentials", "فشل الدخول — راجع البيانات")) }
+            } else {
+                conn = Conn.Disconnected
+                loginError = (if (api.loginRejected) t("The router refused the login", "الراوتر رفض الدخول")
+                    else t("Could not reach the router", "مش عارف أوصل للراوتر")) + "\n" + api.loginNote
+                toast(t("Login failed", "فشل الدخول"))
+            }
         }
     }
 
