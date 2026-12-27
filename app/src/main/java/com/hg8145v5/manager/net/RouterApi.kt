@@ -94,7 +94,7 @@ data class WlanRadio(
  * Verified live: login flow, session cookie, .asp reads, setajax.cgi writes, cfgfiledown.
  * Session is short-lived; callers should relogin on [SessionExpired].
  */
-class RouterApi(
+open class RouterApi(
     val host: String = "192.168.100.1",
     private var username: String = "admin",
     private var password: String = ""
@@ -103,11 +103,11 @@ class RouterApi(
     /** When set, only a server presenting this certificate (SHA-256) is talked to. */
     @Volatile var pinnedCert: String? = null
     /** SHA-256 of the certificate the last server presented. */
-    @Volatile var seenCert: String? = null; private set
+    @Volatile var seenCert: String? = null; protected set
     /** True when the router answered the last login but gave no session (wrong password, or busy). */
-    @Volatile var loginRejected = false; private set
+    @Volatile var loginRejected = false; protected set
     /** Why the last login failed, for the login screen. Never holds the password or a session. */
-    @Volatile var loginNote = ""; private set
+    @Volatile var loginNote = ""; protected set
 
     private var sessionCookie: String? = null   // e.g. "Cookie=sid=<hash>:Language:english:id=1"
 
@@ -119,7 +119,7 @@ class RouterApi(
     private var quickClient: OkHttpClient = buildTrustAllClient(3, 6)
 
     /** Pin all traffic to this socket factory (the Wi-Fi network), or null for system routing. */
-    fun useSockets(sf: javax.net.SocketFactory?) {
+    open fun useSockets(sf: javax.net.SocketFactory?) {
         if (sf === boundSockets) return
         boundSockets = sf
         client = buildTrustAllClient(8, 20)
@@ -129,7 +129,7 @@ class RouterApi(
     fun setCredentials(user: String, pass: String) { username = user; password = pass }
 
     /** Usable without an active session: the router's login page publishes the model in plain JS. */
-    fun productName(): String? {
+    open fun productName(): String? {
         val req = Request.Builder().url("$base/").get().build()
         return runCatching {
             client.newCall(req).execute().use { resp ->
@@ -139,14 +139,14 @@ class RouterApi(
             }
         }.getOrNull()
     }
-    fun hasSession() = sessionCookie != null
-    fun clearSession() { sessionCookie = null }
+    open fun hasSession() = sessionCookie != null
+    open fun clearSession() { sessionCookie = null }
 
     class SessionExpired : Exception("router session expired (403/Waiting)")
 
     /** Cheap reachability probe — true when the router's web server answers at all (any status).
      *  Used during reboot wait to avoid hammering login.cgi every few seconds. */
-    fun probeUp(): Boolean {
+    open fun probeUp(): Boolean {
         val req = Request.Builder().url("$base/asp/GetRandCount.asp").get().build()
         return runCatching {
             quickClient.newCall(req).execute().use { true }
@@ -155,7 +155,7 @@ class RouterApi(
 
     // ---- login (3-step challenge) ----
     /** @return true on success (Set-Cookie received). */
-    fun login(): Boolean {
+    open fun login(): Boolean {
         sessionCookie = null; loginRejected = false; loginNote = "no answer"
         val token = post("/asp/GetRandCount.asp", body = FormBody.Builder().build(),
             cookie = "Cookie=body:english:id=-1", raw = true)
@@ -195,7 +195,7 @@ class RouterApi(
     // ---- logout (real server-side logout, frees the admin slot) ----
     /** Ends the admin session on the router via logout.cgi (same call the WebUI "Sign out" does).
      *  Dropping the app cookie alone leaves the router thinking the admin is still logged in. */
-    fun logoutNow(): Boolean {
+    open fun logoutNow(): Boolean {
         val token = runCatching {
             val req = Request.Builder().url("$base/html/ssmp/common/GetRandToken.asp")
                 .header("Cookie", sessionCookie ?: return false).get().build()
@@ -212,7 +212,7 @@ class RouterApi(
 
     // ---- reads ----
     /** GET a session page; throws SessionExpired if the 588-byte "Waiting" page / 403 comes back. */
-    fun getPage(path: String): String {
+    open fun getPage(path: String): String {
         val req = Request.Builder().url("$base/$path")
             .header("Cookie", sessionCookie ?: throw SessionExpired())
             .header("Referer", "$base/html/amp/wlanbasic/WlanBasic.asp?2G")
@@ -227,15 +227,15 @@ class RouterApi(
     private var lastFullDevFetch = 0L
 
     /** The router's own live table as last read by [getDevices], without the config history. */
-    @Volatile var lastLive: List<Device> = emptyList(); private set
+    @Volatile var lastLive: List<Device> = emptyList(); protected set
 
     /** Live table only. Unlike [getDevices] a failed read throws instead of looking empty. */
-    fun liveDevices(): List<Device> = parseDevices(getPage(DEVICES_PAGE))
+    open fun liveDevices(): List<Device> = parseDevices(getPage(DEVICES_PAGE))
 
     /** All known LAN devices — live + history, deduped by MAC (exact TEDATA format).
      *  Live rows come from GetLanUserDevInfo.asp; previously-connected-but-now-forgotten
      *  devices are filled in from <hostsInstance> in a read-only config download (cached). */
-    fun getDevices(): List<Device> {
+    open fun getDevices(): List<Device> {
         val out = LinkedHashMap<String, Device>()
         lastLive = parseDevicePage(DEVICES_PAGE)
         for (d in lastLive) out[d.mac] = d
@@ -266,7 +266,7 @@ class RouterApi(
      * `time` is "H:MM" of connection time; offline rows carry RSSI/rate "0".
      * Keyed by upper-case MAC.
      */
-    fun deviceStats(): Map<String, DevStat> {
+    open fun deviceStats(): Map<String, DevStat> {
         val html = getPage(DEV_DETAIL_PAGE)
         val out = LinkedHashMap<String, DevStat>()
         for (m in Regex("""new\s+USERDev\((.*?)\)""").findAll(html)) {
@@ -413,7 +413,7 @@ class RouterApi(
     data class MacEntry(val domain: String, val mac: String, val alias: String)
 
     /** The MAC-filter entries currently on the router (the real "blocked" list). */
-    fun macFilterList(): List<MacEntry> {
+    open fun macFilterList(): List<MacEntry> {
         val html = getPage(MAC_FILTER_PAGE)
         return Regex("""new\s+stMacFilter\((.*?)\)""").findAll(html).mapNotNull { m ->
             val a = splitJsArgs(m.groupValues[1]).map { unescapeHx(it) }
@@ -445,7 +445,7 @@ class RouterApi(
      * Block a device. Turning the filter on while it is a whitelist would cut off everybody, so
      * nothing is written unless the page clearly says it is a blacklist.
      */
-    fun blockMac(mac: String, name: String): WriteResult {
+    open fun blockMac(mac: String, name: String): WriteResult {
         when (macFilterIsWhitelist(getPage(MAC_FILTER_PAGE))) {
             true -> return WriteResult.Failed("whitelist")
             null -> return WriteResult.Failed("mode")
@@ -461,8 +461,11 @@ class RouterApi(
         return if (macFilterList().any { it.mac == key }) add else WriteResult.Failed("not applied")
     }
 
+    /** Can the block list be read, and is it a block list rather than an allow list? */
+    open fun filterReadable(): Boolean = macFilterIsWhitelist(getPage(MAC_FILTER_PAGE)) == false
+
     /** Remove a device from the block list. Already absent counts as done. */
-    fun unblockMac(mac: String): WriteResult {
+    open fun unblockMac(mac: String): WriteResult {
         val dom = macFilterList().firstOrNull { it.mac == mac.uppercase() }?.domain
             ?: return WriteResult.Success
         return delMacFilter(dom)
@@ -514,7 +517,7 @@ class RouterApi(
     }
 
     /** Optical power: Pair(rxDbm, txDbm) as strings, from opticinfo.asp stOpticInfo(...). */
-    fun optic(): Pair<String, String>? {
+    open fun optic(): Pair<String, String>? {
         val html = runCatching { getPage("html/amp/opticinfo/opticinfo.asp") }.getOrNull() ?: return null
         val m = Regex("""new\s+stOpticInfo\((.*?)\)""").find(html) ?: return null
         val a = splitJsArgs(m.groupValues[1]).map { unescapeHx(it).trim() }
@@ -523,13 +526,13 @@ class RouterApi(
     }
 
     /** Uptime in seconds, from deviceinfo.asp (uptime = 'N'). */
-    fun uptimeSeconds(): Long {
+    open fun uptimeSeconds(): Long {
         val html = runCatching { getPage("html/ssmp/deviceinfo/deviceinfo.asp") }.getOrNull() ?: return -1
         return Regex("""uptime\s*=\s*'(\d+)'""").find(html)?.groupValues?.get(1)?.toLongOrNull() ?: -1
     }
 
     /** Device serial number from deviceinfo.asp (SerialNumber var or stDeviceInfo arg2). */
-    fun serialNumber(): String? {
+    open fun serialNumber(): String? {
         val html = runCatching { getPage("html/ssmp/deviceinfo/deviceinfo.asp") }.getOrNull() ?: return null
         Regex("""SerialNumber\s*=\s*"([^"]+)"""").find(html)?.let { return unescapeHx(it.groupValues[1]) }
         Regex("""new\s+stDeviceInfo\("InternetGatewayDevice\.DeviceInfo","([^"]+)"""", RegexOption.IGNORE_CASE)
@@ -541,7 +544,7 @@ class RouterApi(
      *  Argument order on this firmware (rev_wan.asp): WANStats(domain,
      *  txPackets, txBytes, txErrors, txDiscarded, rxPackets, rxBytes, rxErrors, rxDiscarded)
      *  → a[2] is UPLOAD (txBytes), a[6] is DOWNLOAD (rxBytes). */
-    fun wanBytes(): Pair<Long, Long>? {
+    open fun wanBytes(): Pair<Long, Long>? {
         val html = runCatching { getPage("html/bbsp/waninfo/waninfo.asp") }.getOrNull() ?: return null
         var best: Pair<Long, Long>? = null
         for (m in Regex("""new\s+WANStats\((.*?)\)""").findAll(html)) {
@@ -556,7 +559,7 @@ class RouterApi(
     }
 
     /** Router Wi-Fi names (SSIDs), read live from the basic/info pages. */
-    fun ssidList(): List<String> {
+    open fun ssidList(): List<String> {
         val out = LinkedHashSet<String>()
         val pages = listOf(
             "html/amp/wlaninfo/wlaninfo.asp",
@@ -601,7 +604,7 @@ class RouterApi(
      *
      * Field order comes from the page's own stWlan() constructor.
      */
-    fun wlanRadios(): List<WlanRadio> {
+    open fun wlanRadios(): List<WlanRadio> {
         val html = getPage(WLAN_PAGE + "?2G")
         val keys = Regex("""new\s+stPreSharedKey\((.*?)\)""").findAll(html).mapNotNull { m ->
             val a = splitJsArgs(m.groupValues[1]).map { unescapeHx(it) }
@@ -778,7 +781,7 @@ class RouterApi(
     }
 
     /** Reboot — VERIFIED node from reset.asp (Reboot() -> set.cgi ResetBoard, token only). */
-    fun reboot(): Boolean = try {
+    open fun reboot(): Boolean = try {
         htmlWrite("set.cgi", "InternetGatewayDevice.X_HW_DEBUG.SMP.DM.ResetBoard",
             "html/ssmp/reset/reset.asp", emptyMap())
         true
@@ -788,7 +791,7 @@ class RouterApi(
     fun pingAlive(): Boolean = try { getPage("html/get_swm_status.asp"); true } catch (e: Exception) { false }
 
     // ---- config file download (for options with no WebUI page) ----
-    fun downloadConfig(): String {
+    open fun downloadConfig(): String {
         val token = tokenFrom("html/ssmp/cfgfile/cfgfile.asp") ?: throw SessionExpired()
         val fb = FormBody.Builder().add("x.X_HW_Token", token).build()
         val req = Request.Builder()
@@ -900,6 +903,11 @@ class RouterApi(
     }
 
     companion object {
+        /** The client that speaks the language of whatever router answers at [host]. */
+        fun forAddress(host: String, user: String, pass: String, sf: javax.net.SocketFactory?): RouterApi =
+            (if (ZteApi.answersAt(host, sf)) ZteApi(host, user, pass) else RouterApi(host, user, pass))
+                .also { it.useSockets(sf) }
+
         /**
          * true = whitelist, false = blacklist, null = the page did not say.
          * Firmwares name the variable either WhiteList or Mode; 1 means whitelist in both.

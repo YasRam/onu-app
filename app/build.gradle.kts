@@ -23,7 +23,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = (project.findProperty("buildCode") as String?)?.toInt() ?: 15
-        versionName = "1.3.0"
+        versionName = "1.4.0"
         vectorDrawables { useSupportLibrary = true }
         // auto-update source (GitHub Releases latest). Works for a PUBLIC repo without any
         // token; leave empty to disable. The release "name" must carry " (code N)".

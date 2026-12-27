@@ -41,9 +41,8 @@ private fun openHome(ctx: Context, store: WatchStore): Home? {
     val lan = wifiLan(ctx) ?: return null
     if (lan.gateway != creds.ip) return null
 
-    val api = RouterApi(creds.ip, creds.user, creds.pass)
+    val api = RouterApi.forAddress(creds.ip, creds.user, creds.pass, lan.network.socketFactory)
     api.pinnedCert = pin
-    api.useSockets(lan.network.socketFactory)
     if (runCatching { api.login() }.getOrDefault(false)) {
         store.rejects = 0
         return Home(api, lan, store)
@@ -119,6 +118,7 @@ fun blockError(lang: String, r: WriteResult): String? = when (r) {
             "فلتر الـMAC في وضع whitelist — غيّره من الراوتر أولاً")
         "mode" -> tr(lang, "Could not read the MAC filter mode, so nothing was changed",
             "معرفتش أقرا وضع فلتر الـMAC، فمغيّرتش حاجة")
+        "wired" -> tr(lang, "This router can only block Wi-Fi devices", "الراوتر ده بيبلك أجهزة الواي فاي بس")
         else -> tr(lang, "Failed: ", "فشل: ") + r.reason
     }
 }

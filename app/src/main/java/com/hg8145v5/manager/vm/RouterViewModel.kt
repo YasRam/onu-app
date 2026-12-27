@@ -31,6 +31,7 @@ import com.hg8145v5.manager.net.WifiLink
 import com.hg8145v5.manager.net.WlanRadio
 import com.hg8145v5.manager.net.WriteResult
 import com.hg8145v5.manager.net.UpdateCheck
+import com.hg8145v5.manager.net.ZteApi
 import com.hg8145v5.manager.net.wifiLan
 import com.hg8145v5.manager.watch.WatchLogic
 import com.hg8145v5.manager.watch.WatchScheduler
@@ -115,6 +116,8 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     val currentEntry: RouterEntry get() = routers.firstOrNull { it.id == currentRouter } ?: routers.first()
     /** Set when another router was chosen: the activity rebuilds everything around it. */
     var switched by mutableStateOf(false); private set
+    /** A ZTE is open: only devices, blocking and restart are available. */
+    var isZte by mutableStateOf(false); private set
     /** Gateway of a network no saved router belongs to. */
     var unknownGateway by mutableStateOf<String?>(null); private set
     /** The routers & equipment page, reachable before signing in too. */
@@ -152,8 +155,8 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         pickedFor = lan.network.toString()
         viewModelScope.launch {
             val seen = withContext(Dispatchers.IO) {
-                RouterApi(lan.gateway ?: return@withContext null)
-                    .also { it.useSockets(lan.network.socketFactory); it.probeUp() }.seenCert
+                RouterApi.forAddress(lan.gateway ?: return@withContext null, "", "", lan.network.socketFactory)
+                    .also { it.probeUp() }.seenCert
             }
             val pins = routers.associate { it.id to WatchStore(getApplication(), it.id).certPin }
             val hit = RouterBook.match(routers, pins, lan.gateway, seen, currentRouter)
@@ -207,7 +210,12 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             }
             run("Device list", "قايمة الأجهزة", "Devices page, new-device alerts", "صفحة الأجهزة وإشعار الجهاز الجديد") { api.liveDevices().isNotEmpty() }
             run("Block list", "قايمة البلوك", "Blocking and unblocking", "البلوك وشيل البلوك") {
-                RouterApi.macFilterIsWhitelist(api.getPage(RouterApi.MAC_FILTER_PAGE)) == false }
+                api.filterReadable() }
+            if (isZte) {
+                run("Connection time", "مدة اتصال النت", "Home page", "الصفحة الرئيسية") { api.uptimeSeconds() >= 0 }
+                checking = false
+                return@launch
+            }
             run("Internet counter", "عداد الإنترنت", "Usage today / this month", "سحب النهارده والشهر") { api.wanBytes() != null }
             run("Uptime", "مدة التشغيل", "Home page", "الصفحة الرئيسية") { api.uptimeSeconds() >= 0 }
             run("Fiber signal", "إشارة الفايبر", "Home page", "الصفحة الرئيسية") { api.optic() != null }
@@ -270,11 +278,11 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     fun login(ip: String, user: String, pass: String, auto: Boolean = false) {
         val save = store.fastLogin
         conn = Conn.Connecting; loginError = ""
-        api = RouterApi(ip, user, pass)
-        if (auto) api.pinnedCert = watch.certPin
         routerHost = ip
-        api.useSockets(net.socketFactory())
         viewModelScope.launch {
+            api = withContext(Dispatchers.IO) { RouterApi.forAddress(ip, user, pass, net.socketFactory()) }
+            if (auto) api.pinnedCert = watch.certPin
+            isZte = api is ZteApi
             val ok = withContext(Dispatchers.IO) { runCatching { api.login() }.getOrDefault(false) }
             if (ok) {
                 if (save) store.save(Creds(ip, user, pass))

@@ -291,8 +291,8 @@ private fun LoginScreen(vm: RouterViewModel) {
             Spacer(Modifier.height(10.dp))
             Text(vm.loginError, fontFamily = tk.ui, fontSize = 12.sp, color = tk.bad, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
-            Text(s("Signing in here works on Huawei HG8145V5 only. For any other model open its own page:",
-                "الدخول من هنا بيشتغل على Huawei HG8145V5 بس. لو موديل تاني افتح صفحته:"),
+            Text(s("Signing in here works on Huawei HG8145V5 and ZTE H168N V3.5 only. For any other model open its own page:",
+                "الدخول من هنا بيشتغل على Huawei HG8145V5 وZTE H168N V3.5 بس. لو موديل تاني افتح صفحته:"),
                 fontFamily = tk.ui, fontSize = 12.sp, color = tk.ink2, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             GhostButton(s("Open router page", "افتح صفحة الراوتر"), Modifier.fillMaxWidth()) { openPage(ctx, "http://${ip.trim()}") }
@@ -357,7 +357,7 @@ private fun BottomNav(vm: RouterViewModel) {
         ) {
             NavItem(vm, "home", WIcon.home, s("Home", "الرئيسية"))
             NavItem(vm, "devices", WIcon.devices, s("Devices", "الأجهزة"))
-            NavItem(vm, "protect", WIcon.cog, s("Settings", "الإعدادات"))
+            if (!vm.isZte) NavItem(vm, "protect", WIcon.cog, s("Settings", "الإعدادات"))
             NavItem(vm, "more", WIcon.more, s("More", "المزيد"))
         }
     }
@@ -399,7 +399,7 @@ private fun HomeScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
                 .padding(18.dp)
         ) {
             Column {
-                Text(s("Internet — Fiber (GPON)", "الإنترنت — الألياف الضوئية"),
+                Text(if (vm.isZte) s("Router", "الراوتر") else s("Internet — Fiber (GPON)", "الإنترنت — الألياف الضوئية"),
                     color = Color.White.copy(alpha = .9f), fontFamily = tk.ui, fontSize = 12.sp)
                 Text(
                     if (vm.conn == Conn.Connected) s("Connected", "متصل") else s("Checking…", "جاري الفحص…"),
@@ -407,14 +407,14 @@ private fun HomeScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    HeroStat(s("Signal (Rx)", "الإشارة (Rx)"), vm.rxDbm?.let { "$it dBm" } ?: "", vm.rxDbm == null, tk)
-                    HeroStat(s("Uptime", "مدة التشغيل"), uptimeHuman(vm.uptimeSec, vm.lang), vm.uptimeSec < 0, tk)
-                    HeroStat(s("Signal (Tx)", "الإرسال (Tx)"), vm.txDbm?.let { "$it dBm" } ?: "", vm.txDbm == null, tk)
+                    if (!vm.isZte) HeroStat(s("Signal (Rx)", "الإشارة (Rx)"), vm.rxDbm?.let { "$it dBm" } ?: "", vm.rxDbm == null, tk)
+                    HeroStat(if (vm.isZte) s("Internet up for", "مدة اتصال النت") else s("Uptime", "مدة التشغيل"), uptimeHuman(vm.uptimeSec, vm.lang), vm.uptimeSec < 0, tk)
+                    if (!vm.isZte) HeroStat(s("Signal (Tx)", "الإرسال (Tx)"), vm.txDbm?.let { "$it dBm" } ?: "", vm.txDbm == null, tk)
                 }
             }
         }
         // stat tiles: Download / Upload (cumulative since boot) in one box, Devices, Signal
-        UsageBox(vm)
+        if (!vm.isZte) UsageBox(vm)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatTile(Modifier.weight(1f).clickable { vm.screen = "devices"; vm.refresh() }, WIcon.devices, s("Devices", "الأجهزة"), "${vm.deviceCount}", false, tk.good, tk.goodSoft)
             StatTile(Modifier.weight(1f), WIcon.router, s("Model", "الموديل"),
@@ -422,16 +422,18 @@ private fun HomeScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
         }
         SectionHeader(s("Quick actions", "إجراءات سريعة"), null)
         PanelCard {
-            RowAction(WIcon.shield, s("Block ads & malware (DNS)", "حجب الإعلانات والفيروسات"),
-                s("For all devices", "لكل الأجهزة"), tk.accent, tk.accentSoft) { vm.screen = "protect" }
-            Divider2()
-            RowAction(WIcon.block, s("Block or limit a device", "بلوك أو تحديد سرعة جهاز"),
+            if (!vm.isZte) {
+                RowAction(WIcon.shield, s("Block ads & malware (DNS)", "حجب الإعلانات والفيروسات"),
+                    s("For all devices", "لكل الأجهزة"), tk.accent, tk.accentSoft) { vm.screen = "protect" }
+                Divider2()
+            }
+            RowAction(WIcon.block, if (vm.isZte) s("Block a device", "بلوك جهاز") else s("Block or limit a device", "بلوك أو تحديد سرعة جهاز"),
                 s("Per-device control", "تحكّم لكل جهاز"), tk.bad, tk.badSoft) { vm.screen = "devices"; vm.refresh() }
             Divider2()
             RowAction(WIcon.restart, s("Restart router", "إعادة تشغيل الراوتر"),
                 s("~2 minutes", "~دقيقتين"), tk.warn, tk.warnSoft) { setSheet(rebootConfirm(vm)) }
-            Divider2()
-            RowAction(WIcon.bulb, s("Smart suggestions", "نصائح ذكية"),
+            if (!vm.isZte) Divider2()
+            if (!vm.isZte) RowAction(WIcon.bulb, s("Smart suggestions", "نصائح ذكية"),
                 if (vm.recommendationCount > 0) "${vm.recommendationCount} " + s("recommendations", "توصيات")
                 else s("Network analysis", "تحليل الشبكة"),
                 tk.accent, tk.accentSoft) { vm.screen = "tips" }
@@ -972,8 +974,8 @@ item {
                             when { isBlocked -> tk.badSoft; d.online -> tk.goodSoft; else -> tk.surface3 }
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!vm.isZte) Spacer(Modifier.height(10.dp))
+                    if (!vm.isZte) Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f).height(6.dp).clip(CircleShape).background(tk.surface3)) {
                             Box(Modifier.fillMaxWidth(frac).height(6.dp).clip(CircleShape)
                                 .background(Brush.horizontalGradient(listOf(tk.accent, tk.indigo))))
@@ -986,7 +988,7 @@ item {
             }
         }
         item {
-            Text(s("Tap a device to block it or set a speed limit.", "اضغط جهاز للحظر أو تحديد سرعته."),
+            Text(if (vm.isZte) s("Tap a device to name or block it.", "اضغط على جهاز للتسمية أو البلوك.") else s("Tap a device to block it or set a speed limit.", "اضغط جهاز للحظر أو تحديد سرعته."),
                 fontFamily = tk.ui, fontSize = 12.sp, color = tk.ink2, modifier = Modifier.padding(top = 4.dp))
         }
         item { VersionFooter() }
@@ -1237,8 +1239,8 @@ private fun MoreScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
                 tk.accent, tk.accentSoft) { vm.showPlaces = true }
         }
         SelfTestCard(vm)
-        SectionHeader(s("Wi-Fi & settings", "الواي فاي والإعدادات"), null)
-        PanelCard {
+        if (!vm.isZte) SectionHeader(s("Wi-Fi & settings", "الواي فاي والإعدادات"), null)
+        if (!vm.isZte) PanelCard {
             Row(
                 Modifier.fillMaxWidth().clickable { setSheet(SsidEdit(vm.ssidMain)) }
                     .padding(14.dp),
@@ -1712,6 +1714,7 @@ private fun ColumnScope.DeviceBody(vm: RouterViewModel, d: Device, setSheet: (Sh
     val changed = sel != cur
     val opt = opts.firstOrNull { it.key == sel } ?: opts.last()
 
+    if (!vm.isZte) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(s("Speed limit (download)", "تحديد السرعة (تنزيل)"),
             fontFamily = tk.ui, fontWeight = FontWeight.W600, fontSize = 13.sp, color = tk.ink,
@@ -1730,6 +1733,7 @@ private fun ColumnScope.DeviceBody(vm: RouterViewModel, d: Device, setSheet: (Sh
             "الحفظ يعيد تشغيل الراوتر ← ~دقيقتين."),
         fontFamily = tk.ui, fontSize = 11.sp, color = tk.ink3)
     Spacer(Modifier.height(16.dp))
+    }
 
     if (changed) {
         FilledSheetButton(s("Save speed limit", "حفظ السرعة"), Modifier.fillMaxWidth(), tk.warn, Color.White) {

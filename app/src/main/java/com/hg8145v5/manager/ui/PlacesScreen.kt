@@ -53,7 +53,7 @@ internal fun PlacesScreen(vm: RouterViewModel) {
             IconBtn(WIcon.close, s("Close", "إغلاق")) { vm.showPlaces = false }
         }
 
-        SectionHeader(s("Routers (HG8145V5)", "الراوترات (HG8145V5)"), null)
+        SectionHeader(s("Routers (Huawei HG8145V5, ZTE H168N)", "الراوترات (Huawei HG8145V5 وZTE H168N)"), null)
         Text(s("The app opens the router you are connected to by itself. Tap one to open it yourself.",
             "الأبليكيشن بيفتح لوحده الراوتر اللي انت متصل بيه. اضغط على أي واحد تفتحه بنفسك."),
             fontFamily = tk.ui, fontSize = 12.sp, color = tk.ink2)
