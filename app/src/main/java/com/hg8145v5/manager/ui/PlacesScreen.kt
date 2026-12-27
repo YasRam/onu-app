@@ -62,7 +62,7 @@ internal fun PlacesScreen(vm: RouterViewModel) {
                 if (i > 0) Divider2()
                 val on = r.id == vm.currentRouter
                 Line(vm.routerTitle(r), r.ip.ifEmpty { s("not signed in yet", "لسه مدخلتش عليه") },
-                    if (on) s("Open", "مفتوح") else null, true,
+                    if (on) s("Selected", "المختار") else null, true,
                     onEdit = { editing = if (editing == r.id) null else r.id }) { vm.switchTo(r.id) }
                 if (editing == r.id) {
                     var name by remember { mutableStateOf(r.name) }

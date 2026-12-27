@@ -219,7 +219,7 @@ private fun LoginScreen(vm: RouterViewModel) {
     }
 
     Column(
-        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 22.dp).verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().statusBarsPadding().imePadding().padding(horizontal = 22.dp).verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) { LangButton(vm) }

@@ -19,8 +19,8 @@ import javax.net.ssl.X509TrustManager
 /** IP address of the Wi-Fi gateway (the router) the phone is currently connected to. */
 fun gatewayIp(context: Context): String? {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-    val best = cm.getLinkProperties(cm.activeNetwork)
-        ?.routes?.firstOrNull { it.hasGateway() && it.isDefaultRoute }?.gateway?.hostAddress
+    val best = wifiLan(context)?.gateway ?: cm.getLinkProperties(cm.activeNetwork)
+        ?.routes?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress
     if (!best.isNullOrBlank()) return best
 
     // fallback for older Android: WifiManager DhcpInfo
