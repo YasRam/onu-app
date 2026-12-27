@@ -16,6 +16,9 @@ import javax.net.SocketFactory
  * The page is plain HTTP, but the password never travels as such: the router hands out a one-time
  * number and gets sha256(password + number). There is no certificate to recognise the router by,
  * so [seenCert] holds the model its login page announces.
+ *
+ * The router remembers which page is open and answers only for that one, so nothing may slip in
+ * between opening a page and reading from it: every exchange holds the lock.
  */
 class ZteApi(host: String, private val user: String, private val pass: String) : RouterApi(host, user, pass) {
     private val base = "http://$host"
@@ -43,12 +46,12 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     private fun page(lp: String): String = alive(send("/getpage.lua?pid=1002&nextpage=$lp"))
 
     /** The firmware only answers a data request after the page it belongs to was opened. */
-    private fun read(lp: String, data: String): List<Map<String, String>> {
+    @Synchronized private fun read(lp: String, data: String): List<Map<String, String>> {
         page(lp)
         return rows(alive(send("/common_page/$data")))
     }
 
-    private fun write(lp: String, data: String, action: String, fields: List<Pair<String, String>>): WriteResult {
+    @Synchronized private fun write(lp: String, data: String, action: String, fields: List<Pair<String, String>>): WriteResult {
         val token = writeToken(page(lp)) ?: return WriteResult.Failed("no token")
         val body = (listOf("IF_ACTION" to action) + fields + ("_sessionTOKEN" to token))
             .joinToString("&") { "${it.first}=${it.second}" }
@@ -69,7 +72,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     override fun probeUp() = runCatching { seenCert = "zte:" + (modelOf(send("/")) ?: return false); true }.getOrDefault(false)
     override fun productName() = seenCert?.removePrefix("zte:")
 
-    override fun login(): Boolean {
+    @Synchronized override fun login(): Boolean {
         clearSession(); loginRejected = false; loginNote = "no answer"
         // the router locks the login page when attempts come too quickly
         synchronized(lastTry) {
@@ -99,7 +102,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         return loggedIn
     }
 
-    override fun logoutNow(): Boolean {
+    @Synchronized override fun logoutNow(): Boolean {
         val ok = runCatching {
             val form = FormBody.Builder().add("IF_LogOff", "1").add("sess_token", writeToken(send("/")).orEmpty()).build()
             send("/") { post(form) }
@@ -109,7 +112,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     }
 
     // ---- reads ----
-    override fun liveDevices(): List<Device> {
+    @Synchronized override fun liveDevices(): List<Device> {
         page("home_t.lp")
         fun get(data: String) = alive(send("/common_page/$data"))
         val found = (devices(get("home_wlanDevice_lua.lua"), "WIFI") + devices(get("home_lanDevice_lua.lua"), "LAN"))
@@ -133,7 +136,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         MacEntry(r["_InstID"].orEmpty(), mac, "")
     }
 
-    override fun blockMac(mac: String, name: String): WriteResult {
+    @Synchronized override fun blockMac(mac: String, name: String): WriteResult {
         val key = mac.uppercase()
         if (!MAC.matches(key)) return WriteResult.Failed("bad address")
         // this router filters Wi-Fi only
@@ -161,7 +164,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         return if (done) WriteResult.Success else WriteResult.Failed("not applied")
     }
 
-    override fun unblockMac(mac: String): WriteResult {
+    @Synchronized override fun unblockMac(mac: String): WriteResult {
         val key = mac.uppercase()
         for (r in macFilterList().filter { it.mac == key }) {
             val del = write(FILTER, RULES, "Delete", listOf("_InstID" to r.domain))
