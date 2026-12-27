@@ -162,6 +162,9 @@ open class RouterApi(
             ?.let { stripBom(it).trim() } ?: return false
         if (token.length < 16) { loginNote = "no login token (${token.length})"; return false }
 
+        // an error page instead of a token: not this kind of router, so the password must not be sent
+        if ('<' in token) { loginNote = "unknown router: " + describe(); return false }
+
         val pwB64 = Base64.getEncoder().encodeToString(password.toByteArray(Charsets.UTF_8))
         val form = FormBody.Builder()
             .add("UserName", username)
@@ -190,6 +193,17 @@ open class RouterApi(
             loginNote = "HTTP ${resp.code}, cookies ${cookies.size}, ${page.length} B $vars".trim()
         }
         return false
+    }
+
+    /** What answers on http and https at this address: enough to tell which router it is. */
+    private fun describe(): String = listOf("http", "https").joinToString(" | ") { scheme ->
+        runCatching {
+            quickClient.newCall(Request.Builder().url("$scheme://$host/").get().build()).execute().use { r ->
+                val html = r.body?.string().orEmpty()
+                val title = Regex("(?is)<title>(.*?)</title>").find(html)?.groupValues?.get(1)?.trim()?.take(40).orEmpty()
+                "$scheme ${r.code} '$title' ${html.length} B ${r.header("Server").orEmpty().take(30)}".trim()
+            }
+        }.getOrElse { "$scheme ${it.javaClass.simpleName}" }
     }
 
     // ---- logout (real server-side logout, frees the admin slot) ----

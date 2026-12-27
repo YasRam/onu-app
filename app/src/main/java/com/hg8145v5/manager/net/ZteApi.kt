@@ -1,32 +1,42 @@
 package com.hg8145v5.manager.net
 
+import okhttp3.ConnectionSpec
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * ZTE ZXHN H168N V3.5 (WE firmware): device list, block / unblock, restart. Everything else this
  * app does is specific to the Huawei and stays unavailable here.
  *
- * The page is plain HTTP, but the password never travels as such: the router hands out a one-time
- * number and gets sha256(password + number). There is no certificate to recognise the router by,
+ * The page is often plain HTTP, but the password never travels as such: the router hands out a one-time
+ * number and gets sha256(password + number). Over HTTP there is no certificate to recognise the router by,
  * so [seenCert] holds the model its login page announces.
  *
  * The router remembers which page is open and answers only for that one, so nothing may slip in
  * between opening a page and reading from it: every exchange holds the lock.
  */
 class ZteApi(host: String, private val user: String, private val pass: String) : RouterApi(host, user, pass) {
-    private val base = "http://$host"
+    /** Some of these routers answer on http, some only on https with a self-signed certificate. */
+    private var base = ""
+    private var tlsCert: String? = null
     private var http = client(null)
     private val cookies = LinkedHashMap<String, String>()
     private var loggedIn = false
 
-    override fun useSockets(sf: SocketFactory?) { super.useSockets(sf); http = client(sf) }
+    override fun useSockets(sf: SocketFactory?) { super.useSockets(sf); http = client(sf); base = "" }
     override fun hasSession() = loggedIn
     override fun clearSession() { loggedIn = false; cookies.clear() }
 
@@ -42,6 +52,21 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
             return r.body?.string().orEmpty()
         }
     }
+
+    /** Opens the front page on whichever scheme the router answers, and remembers it. */
+    private fun front(): String {
+        if (base.isNotEmpty()) return send("/")
+        var last: Exception? = null
+        for (scheme in listOf("http", "https")) {
+            base = "$scheme://$host"
+            try { val html = send("/"); if (modelOf(html) != null) return html } catch (e: Exception) { last = e }
+        }
+        base = ""
+        throw last ?: java.io.IOException("not a ZTE page")
+    }
+
+    private fun identity(html: String): String? =
+        modelOf(html)?.let { m -> "zte:$m" + (tlsCert?.takeIf { base.startsWith("https") }?.let { "#$it" } ?: "") }
 
     private fun page(lp: String): String = alive(send("/getpage.lua?pid=1002&nextpage=$lp"))
 
@@ -69,8 +94,8 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     }
 
     // ---- session ----
-    override fun probeUp() = runCatching { seenCert = "zte:" + (modelOf(send("/")) ?: return false); true }.getOrDefault(false)
-    override fun productName() = seenCert?.removePrefix("zte:")
+    override fun probeUp() = runCatching { seenCert = identity(front()) ?: return false; true }.getOrDefault(false)
+    override fun productName() = seenCert?.removePrefix("zte:")?.substringBefore('#')
 
     @Synchronized override fun login(): Boolean {
         clearSession(); loginRejected = false; loginNote = "no answer"
@@ -80,8 +105,8 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
             if (wait in 1..10_000) Thread.sleep(wait)
             lastTry[host] = System.currentTimeMillis()
         }
-        val html = send("/")
-        seenCert = "zte:" + modelOf(html)
+        val html = front()
+        seenCert = identity(html)
         if (pinnedCert != null && pinnedCert != seenCert) { loginNote = "another router"; return false }
         val locked = Regex("""DiaplayLockTime\s*=\s*"?(\d+)""").find(html)?.groupValues?.get(1)?.toInt() ?: 0
         if (locked > 0) { loginNote = "locked, wait $locked s"; return false }
@@ -185,6 +210,28 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     override fun downloadConfig(): String = throw UnsupportedOperationException("ZTE")
     override fun getPage(path: String): String = throw UnsupportedOperationException("ZTE")
 
+    private fun client(sf: SocketFactory?): OkHttpClient {
+        // self-signed, so the first certificate seen is the only one accepted from then on
+        val trust = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull() ?: throw CertificateException("no certificate")
+                val hash = MessageDigest.getInstance("SHA-256").digest(leaf.encoded).joinToString("") { "%02x".format(it) }
+                if (tlsCert != null && tlsCert != hash) throw CertificateException("another router")
+                tlsCert = hash
+            }
+            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+        }
+        val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), SecureRandom()) }
+        val anyTls = ConnectionSpec.Builder(ConnectionSpec.COMPATIBLE_TLS).allEnabledTlsVersions().allEnabledCipherSuites().build()
+        val b = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+            .sslSocketFactory(ssl.socketFactory, trust).hostnameVerifier(HostnameVerifier { _, _ -> true })
+            .connectionSpecs(listOf(anyTls, ConnectionSpec.CLEARTEXT)) // old firmware speaks old TLS
+            .followSslRedirects(false)
+        if (sf != null) b.socketFactory(sf)
+        return b.build()
+    }
+
     companion object {
         private const val FILTER = "Localnet_WlanAdvanced_t.lp"
         private const val RULES = "Localnet_WlanAdvanced_MACFilterRule_lua.lua"
@@ -192,18 +239,12 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         private val MAC = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
         private val lastTry = HashMap<String, Long>()
 
-        private fun client(sf: SocketFactory?): OkHttpClient {
-            val b = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
-            if (sf != null) b.socketFactory(sf)
-            return b.build()
-        }
-
         /** Does a ZTE of this generation answer at [host]? */
         fun answersAt(host: String, sf: SocketFactory?): Boolean =
             runCatching { ZteApi(host, "", "").also { it.useSockets(sf) }.probeUp() }.getOrDefault(false)
 
         fun modelOf(html: String): String? =
-            if ("_sessionTmpToken" !in html && "logintoken_lua" !in html) null
+            if ("_sessionTmpToken" !in html && "logintoken_lua" !in html && "ZXHN" !in html) null
             else Regex("""ZXHN\s+[A-Z0-9]+(?:\s+V[0-9.]+)?""").find(html)?.value?.trim() ?: "ZTE"
 
         fun isLoginPage(html: String) = html.contains("Frm_Username", true) || "loginWrapper" in html
