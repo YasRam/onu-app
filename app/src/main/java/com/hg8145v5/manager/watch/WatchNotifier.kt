@@ -28,7 +28,7 @@ object WatchNotifier {
                 ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
     /** "New device" with Name / Block / Ignore. Returns false when it could not be shown. */
-    fun stranger(ctx: Context, lang: String, s: Stranger): Boolean {
+    fun stranger(ctx: Context, lang: String, router: String, s: Stranger): Boolean {
         val d = s.device
         val twin = s.sameNameAs?.let {
             "\n" + tr(lang, "Same name as \"$it\": probably that device with a new address.",
@@ -38,9 +38,9 @@ object WatchNotifier {
             else tr(lang, "was here, offline now", "كان متصل وخرج")
         val b = base(ctx, lang, tr(lang, "New device: ${d.name}", "جهاز جديد: ${d.name}"),
             "$state · ${d.mac}$twin")
-            .addAction(nameAction(ctx, lang, d.mac, d.name))
-            .addAction(action(ctx, WatchActionReceiver.BLOCK, d.mac, d.name, tr(lang, "Block", "بلوك"), true))
-            .addAction(action(ctx, WatchActionReceiver.IGNORE, d.mac, d.name, tr(lang, "Ignore", "تجاهل"), false))
+            .addAction(nameAction(ctx, lang, router, d.mac, d.name))
+            .addAction(action(ctx, WatchActionReceiver.BLOCK, router, d.mac, d.name, tr(lang, "Block", "بلوك"), true))
+            .addAction(action(ctx, WatchActionReceiver.IGNORE, router, d.mac, d.name, tr(lang, "Ignore", "تجاهل"), false))
         return post(ctx, idOf(d.mac), b)
     }
 
@@ -50,7 +50,7 @@ object WatchNotifier {
     }
 
     /** Outcome of a block / unblock, offering the opposite action (or a retry when it failed). */
-    fun blockResult(ctx: Context, lang: String, mac: String, name: String, block: Boolean, error: String?) {
+    fun blockResult(ctx: Context, lang: String, router: String, mac: String, name: String, block: Boolean, error: String?) {
         val text = when {
             error != null -> error
             block -> tr(lang, "Blocked", "اتعمله بلوك")
@@ -58,8 +58,8 @@ object WatchNotifier {
         }
         val offerBlock = if (error == null) !block else block
         val a = if (offerBlock)
-            action(ctx, WatchActionReceiver.BLOCK, mac, name, tr(lang, "Block", "بلوك"), true)
-        else action(ctx, WatchActionReceiver.UNBLOCK, mac, name, tr(lang, "Unblock", "شيل البلوك"), true)
+            action(ctx, WatchActionReceiver.BLOCK, router, mac, name, tr(lang, "Block", "بلوك"), true)
+        else action(ctx, WatchActionReceiver.UNBLOCK, router, mac, name, tr(lang, "Unblock", "شيل البلوك"), true)
         post(ctx, idOf(mac), base(ctx, lang, name, text).addAction(a))
     }
 
@@ -92,21 +92,21 @@ object WatchNotifier {
             .setAutoCancel(true)
     }
 
-    private fun intent(ctx: Context, what: String, mac: String, name: String) =
+    private fun intent(ctx: Context, what: String, router: String, mac: String, name: String) =
         Intent(ctx, WatchActionReceiver::class.java).setAction(what)
-            .setData(Uri.parse("onu://device/$mac"))      // keeps each device's PendingIntent distinct
-            .putExtra("mac", mac).putExtra("name", name)
+            .setData(Uri.parse("onu://device/$router/$mac"))      // keeps each device's PendingIntent distinct
+            .putExtra("router", router).putExtra("mac", mac).putExtra("name", name)
 
-    private fun action(ctx: Context, what: String, mac: String, name: String, label: String, unlock: Boolean) =
+    private fun action(ctx: Context, what: String, router: String, mac: String, name: String, label: String, unlock: Boolean) =
         NotificationCompat.Action.Builder(0, label, PendingIntent.getBroadcast(ctx, 0,
-            intent(ctx, what, mac, name),
+            intent(ctx, what, router, mac, name),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAuthenticationRequired(unlock).build()
 
-    private fun nameAction(ctx: Context, lang: String, mac: String, name: String): NotificationCompat.Action {
+    private fun nameAction(ctx: Context, lang: String, router: String, mac: String, name: String): NotificationCompat.Action {
         // inline reply: the system writes the typed text into this intent, so it must be mutable
         val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-        val pi = PendingIntent.getBroadcast(ctx, 0, intent(ctx, WatchActionReceiver.NAME, mac, name),
+        val pi = PendingIntent.getBroadcast(ctx, 0, intent(ctx, WatchActionReceiver.NAME, router, mac, name),
             mutable or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Action.Builder(0, tr(lang, "Name", "تسمية"), pi)
             .addRemoteInput(RemoteInput.Builder(KEY_NAME)

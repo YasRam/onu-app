@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.hg8145v5.manager.data.CredStore
+import com.hg8145v5.manager.data.RouterBook
 import com.hg8145v5.manager.data.StatsStore
 import com.hg8145v5.manager.net.RouterApi
 import com.hg8145v5.manager.net.WifiLan
@@ -16,14 +17,25 @@ import kotlinx.coroutines.withContext
 /** Set while the app is on screen: it polls the router itself, a second login would only get in its way. */
 object AppVisible { @Volatile var now = false }
 
-private class Home(val api: RouterApi, val lan: WifiLan)
+private class Home(val api: RouterApi, val lan: WifiLan, val store: WatchStore)
+
+/** The saved router the phone is connected to right now, logged in. */
+private fun openAnyHome(ctx: Context): Home? {
+    val book = RouterBook(ctx)
+    // two routers that look identical from outside: only the current one may be tried
+    val tried = HashSet<Pair<String, String?>>()
+    return book.all().sortedByDescending { it.id == book.current }.firstNotNullOfOrNull {
+        val store = WatchStore(ctx, it.id)
+        if (tried.add(it.ip to store.certPin)) openHome(ctx, store) else null
+    }
+}
 
 /**
  * Log in to the home router, or null when this is not it. The password is only sent after the
  * gateway address AND the pinned certificate match, so another network never receives it.
  */
 private fun openHome(ctx: Context, store: WatchStore): Home? {
-    val creds = CredStore(ctx).load() ?: return null
+    val creds = CredStore(ctx, store.router).load() ?: return null
     val pin = store.certPin ?: return null
     if (store.rejects >= WatchStore.MAX_REJECTS) return null
     val lan = wifiLan(ctx) ?: return null
@@ -34,7 +46,7 @@ private fun openHome(ctx: Context, store: WatchStore): Home? {
     api.useSockets(lan.network.socketFactory)
     if (runCatching { api.login() }.getOrDefault(false)) {
         store.rejects = 0
-        return Home(api, lan)
+        return Home(api, lan, store)
     }
     if (api.loginRejected) {
         store.rejects += 1
@@ -47,9 +59,9 @@ private fun openHome(ctx: Context, store: WatchStore): Home? {
 class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
-        val store = WatchStore(ctx)
-        if (!store.enabled || AppVisible.now) return@withContext Result.success()
-        val home = openHome(ctx, store) ?: return@withContext Result.success()
+        if (!WatchStore(ctx).enabled || AppVisible.now) return@withContext Result.success()
+        val home = openAnyHome(ctx) ?: return@withContext Result.success()
+        val store = home.store
         try {
             runCatching {
                 val live = home.api.liveDevices()
@@ -59,7 +71,7 @@ class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             }
             runCatching {
                 home.api.wanBytes()?.let { (down, up) ->
-                    StatsStore(ctx).tick(down, up, home.api.uptimeSeconds())
+                    StatsStore(ctx, store.router).tick(down, up, home.api.uptimeSeconds())
                 }
             }
         } finally {
@@ -73,13 +85,13 @@ class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
 class BlockWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
-        val store = WatchStore(ctx)
+        val store = WatchStore(ctx, inputData.getString("router") ?: return@withContext Result.failure())
         val mac = inputData.getString("mac") ?: return@withContext Result.failure()
         val name = inputData.getString("name") ?: mac
         val block = inputData.getBoolean("block", true)
         val home = openHome(ctx, store)
         val error = if (home == null)
-            tr(store.lang, "Not connected to the home router", "مش متصل براوتر البيت")
+            tr(store.lang, "Not connected to that router", "مش متصل بالراوتر ده")
         else try {
             val own = block && home.api.liveDevices()
                 .any { it.mac == mac.uppercase() && WatchLogic.isOwn(it, home.lan.ownIps) }
@@ -92,7 +104,7 @@ class BlockWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             runCatching { home.api.logoutNow() }
         }
         if (error == null && !block) store.approve(mac, name)
-        WatchNotifier.blockResult(ctx, store.lang, mac, name, block, error)
+        WatchNotifier.blockResult(ctx, store.lang, store.router, mac, name, block, error)
         Result.success()
     }
 }

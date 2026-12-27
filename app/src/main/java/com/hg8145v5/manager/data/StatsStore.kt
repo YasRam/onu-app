@@ -25,9 +25,9 @@ object UsageMath {
 data class Usage(val today: Long, val month: Long)
 
 /** Router-wide usage (download + upload) per local calendar day. */
-class StatsStore(context: Context) {
+class StatsStore(context: Context, router: String = RouterBook(context).current) {
     private val p = context.applicationContext
-        .getSharedPreferences("hg8145v5_usage", Context.MODE_PRIVATE)
+        .getSharedPreferences(RouterBook.file("hg8145v5_usage", router), Context.MODE_PRIVATE)
 
     fun tick(downNow: Long, upNow: Long, uptimeSec: Long): Usage = synchronized(LOCK) {
         val now = System.currentTimeMillis()

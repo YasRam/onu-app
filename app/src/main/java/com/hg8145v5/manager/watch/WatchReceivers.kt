@@ -4,13 +4,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
+import com.hg8145v5.manager.data.RouterBook
+import com.hg8145v5.manager.net.wifiLan
 
 /** Buttons of the "new device" notification. */
 class WatchActionReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         val mac = i.getStringExtra("mac") ?: return
         val name = i.getStringExtra("name") ?: mac
-        val store = WatchStore(ctx)
+        val store = WatchStore(ctx, i.getStringExtra("router") ?: return)
         when (i.action) {
             NAME -> {
                 val typed = RemoteInput.getResultsFromIntent(i)
@@ -23,7 +25,7 @@ class WatchActionReceiver : BroadcastReceiver() {
             BLOCK, UNBLOCK -> {
                 val block = i.action == BLOCK
                 WatchNotifier.progress(ctx, store.lang, mac, name, block)
-                WatchScheduler.block(ctx, mac, name, block)
+                WatchScheduler.block(ctx, store.router, mac, name, block)
             }
         }
     }
@@ -39,9 +41,12 @@ class WatchActionReceiver : BroadcastReceiver() {
 /** The phone joined a Wi-Fi network. */
 class WifiReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
-        val store = WatchStore(ctx)
-        if (store.enabled && System.currentTimeMillis() - store.lastCheck !in 0L..MIN_GAP_MS)
-            WatchScheduler.checkSoon(ctx)
+        if (!WatchStore(ctx).enabled) return
+        val gateway = wifiLan(ctx)?.gateway
+        val due = RouterBook(ctx).all().any {
+            it.ip == gateway && System.currentTimeMillis() - WatchStore(ctx, it.id).lastCheck !in 0L..MIN_GAP_MS
+        }
+        if (due) WatchScheduler.checkSoon(ctx)
     }
 
     private companion object { const val MIN_GAP_MS = 15 * 60_000L }

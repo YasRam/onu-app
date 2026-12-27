@@ -51,10 +51,10 @@ object WatchScheduler {
             OneTimeWorkRequestBuilder<CheckWorker>().setInitialDelay(5, TimeUnit.SECONDS).build())
     }
 
-    fun block(ctx: Context, mac: String, name: String, block: Boolean) {
+    fun block(ctx: Context, router: String, mac: String, name: String, block: Boolean) {
         WorkManager.getInstance(ctx).enqueueUniqueWork("block_$mac", ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<BlockWorker>()
-                .setInputData(workDataOf("mac" to mac, "name" to name, "block" to block)).build())
+                .setInputData(workDataOf("router" to router, "mac" to mac, "name" to name, "block" to block)).build())
     }
 
     private fun wifiIntent(ctx: Context): PendingIntent {

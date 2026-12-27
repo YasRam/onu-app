@@ -11,6 +11,10 @@ import androidx.lifecycle.viewModelScope
 import com.hg8145v5.manager.BuildConfig
 import com.hg8145v5.manager.data.CredStore
 import com.hg8145v5.manager.data.Creds
+import com.hg8145v5.manager.data.Gear
+import com.hg8145v5.manager.data.GearStore
+import com.hg8145v5.manager.data.RouterBook
+import com.hg8145v5.manager.data.RouterEntry
 import com.hg8145v5.manager.data.StatsStore
 import com.hg8145v5.manager.net.AppRelease
 import com.hg8145v5.manager.net.Bloom
@@ -104,6 +108,115 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun clearSaved() { store.clear(); fastLogin = false }
 
+    // ---- saved routers ----
+    private val book = RouterBook(app)
+    var routers by mutableStateOf(book.all()); private set
+    val currentRouter = book.current
+    val currentEntry: RouterEntry get() = routers.firstOrNull { it.id == currentRouter } ?: routers.first()
+    /** Set when another router was chosen: the activity rebuilds everything around it. */
+    var switched by mutableStateOf(false); private set
+    /** Gateway of a network no saved router belongs to. */
+    var unknownGateway by mutableStateOf<String?>(null); private set
+    /** The routers & equipment page, reachable before signing in too. */
+    var showPlaces by mutableStateOf(false)
+
+    fun routerTitle(r: RouterEntry) =
+        r.name.ifEmpty { t("Router", "راوتر") + " " + (routers.indexOf(r) + 1) }
+
+    fun switchTo(id: String) {
+        pickedFor = wifiLan(getApplication())?.network?.toString()   // the user's choice wins on this network
+        if (id == currentRouter) showPlaces = false else leaveFor(id)
+    }
+
+    private fun leaveFor(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { if (api.hasSession()) api.logoutNow() } }
+            book.current = id
+            switched = true
+        }
+    }
+
+    fun addRouter(name: String, ip: String) = switchTo(book.add(name, ip))
+    fun renameRouter(id: String, name: String) { book.update(id, name = name); routers = book.all() }
+
+    fun removeRouter(id: String) {
+        CredStore(getApplication(), id).clear()
+        book.remove(id); routers = book.all()
+        if (id == currentRouter) leaveFor(routers.first().id)
+    }
+
+    /** Once per network: open the router the phone is connected to, if it is a saved one. */
+    fun autoPick() {
+        val lan = wifiLan(getApplication()) ?: return
+        if (restarting || lan.network.toString() == pickedFor) return
+        pickedFor = lan.network.toString()
+        viewModelScope.launch {
+            val seen = withContext(Dispatchers.IO) {
+                RouterApi(lan.gateway ?: return@withContext null)
+                    .also { it.useSockets(lan.network.socketFactory); it.probeUp() }.seenCert
+            }
+            val pins = routers.associate { it.id to WatchStore(getApplication(), it.id).certPin }
+            val hit = RouterBook.match(routers, pins, lan.gateway, seen, currentRouter)
+            val firstRun = routers.all { it.ip.isEmpty() }
+            unknownGateway = if (hit == null && !firstRun) lan.gateway else null
+            if (hit != null && hit.id != currentRouter) leaveFor(hit.id)
+            else if (unknownGateway != null && loggedIn)
+                toast(t("New network: tap the title to add its router", "شبكة جديدة: اضغط على العنوان فوق لإضافة الراوتر"))
+        }
+    }
+
+    override fun onCleared() { net.stop() }
+
+    companion object { private var pickedFor: String? = null }
+
+    // ---- switches, access points, other routers: opened in the browser ----
+    private val gearStore = GearStore(app)
+    var gear by mutableStateOf(gearStore.all()); private set
+    /** url -> answers now? Missing while being checked. */
+    val gearUp = mutableStateMapOf<String, Boolean>()
+
+    fun saveGear(l: List<Gear>) { gearStore.save(l); gear = l; checkGear() }
+
+    fun checkGear() {
+        gearUp.clear()
+        gear.map { it.url }.distinct().forEach { url ->
+            viewModelScope.launch {
+                gearUp[url] = withContext(Dispatchers.IO) {
+                    val (host, port) = GearStore.hostPort(url)
+                    runCatching {
+                        (net.socketFactory()?.createSocket() ?: java.net.Socket())
+                            .use { it.connect(java.net.InetSocketAddress(host, port), 3000) }
+                    }.isSuccess
+                }
+            }
+        }
+    }
+
+    // ---- which features work on this router? (reads only) ----
+    data class Check(val name: String, val note: String, val ok: Boolean)
+    var checks by mutableStateOf(listOf<Check>()); private set
+    var checking by mutableStateOf(false); private set
+
+    fun selfTest() {
+        if (checking) return
+        checking = true; checks = emptyList()
+        viewModelScope.launch {
+            suspend fun run(en: String, ar: String, needEn: String, needAr: String, test: () -> Boolean) {
+                val ok = try { withSession { test() } } catch (e: Exception) { false }
+                checks = checks + Check(t(en, ar), t(needEn, needAr), ok)
+            }
+            run("Device list", "قايمة الأجهزة", "Devices page, new-device alerts", "صفحة الأجهزة وإشعار الجهاز الجديد") { api.liveDevices().isNotEmpty() }
+            run("Block list", "قايمة البلوك", "Blocking and unblocking", "البلوك وشيل البلوك") {
+                RouterApi.macFilterIsWhitelist(api.getPage(RouterApi.MAC_FILTER_PAGE)) == false }
+            run("Internet counter", "عداد الإنترنت", "Usage today / this month", "سحب النهارده والشهر") { api.wanBytes() != null }
+            run("Uptime", "مدة التشغيل", "Home page", "الصفحة الرئيسية") { api.uptimeSeconds() >= 0 }
+            run("Fiber signal", "إشارة الفايبر", "Home page", "الصفحة الرئيسية") { api.optic() != null }
+            run("Wi-Fi names", "أسماء الواي فاي", "Changing Wi-Fi name / password", "تغيير اسم وباسورد الواي فاي") { api.ssidList().isNotEmpty() }
+            run("Settings file", "ملف الإعدادات", "Speed limit, DNS, MTU (restart the router)", "ليميت السرعة وDNS وMTU (بيعملوا ريستارت)") { api.downloadConfig().contains("<") }
+            checking = false
+        }
+    }
+
     fun setTheme(m: String) { themeMode = m; store.themeMode = m }
 
     var toast by mutableStateOf<String?>(null)
@@ -120,6 +233,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             api.useSockets(net.socketFactory())
             if (up) {
                 netEpoch++
+                autoPick()
                 if (loggedIn && !restarting && conn != Conn.Connected) heartbeat()
             } else if (!restarting) {
                 conn = Conn.Disconnected
@@ -152,16 +266,19 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
     /** Reason of the last failed login, shown on the login screen. */
     var loginError by mutableStateOf(""); private set
 
-    fun login(ip: String, user: String, pass: String) {
+    /** @param auto saved password sent without the user asking: only to the router it belongs to */
+    fun login(ip: String, user: String, pass: String, auto: Boolean = false) {
         val save = store.fastLogin
         conn = Conn.Connecting; loginError = ""
         api = RouterApi(ip, user, pass)
+        if (auto) api.pinnedCert = watch.certPin
         routerHost = ip
         api.useSockets(net.socketFactory())
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching { api.login() }.getOrDefault(false) }
             if (ok) {
                 if (save) store.save(Creds(ip, user, pass))
+                book.update(currentRouter, ip = ip); routers = book.all(); unknownGateway = null
                 // from here on, only this very router gets the password again
                 api.pinnedCert = api.seenCert
                 watch.certPin = api.seenCert; watch.rejects = 0
@@ -180,7 +297,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { runCatching { if (api.hasSession()) api.logoutNow() } }
             api.clearSession(); loggedIn = false; conn = Conn.Disconnected; devices.clear(); screen = "home"
             store.clear(); fastLogin = false
-            chooseWatch(false)
+            if (routers.none { CredStore(getApplication(), it.id).load() != null }) chooseWatch(false)
             store.deviceCache = ""; lastDevicesFetch = 0L
         }
     }
@@ -270,6 +387,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         if (fresh != deviceAlias.toMap()) { deviceAlias.clear(); deviceAlias.putAll(fresh) }
         lastCheck = watch.lastCheck
         usage = stats.read()
+        autoPick()
     }
 
     // ---- router-wide usage per day / month ----
@@ -568,7 +686,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         get() {
             var n = 0
             if (mtu != null) {
-                val target = probedMtu ?: if (probeState == "unsupported") 1450 else null
+                val target = probedMtu
                 if (target != null && target != mtu) n++
             }
             if (uptimeSec > 7 * 86400L) n++

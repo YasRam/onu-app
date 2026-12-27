@@ -1,5 +1,9 @@
 package com.hg8145v5.manager
 
+import com.hg8145v5.manager.data.Gear
+import com.hg8145v5.manager.data.GearStore
+import com.hg8145v5.manager.data.RouterBook
+import com.hg8145v5.manager.data.RouterEntry
 import com.hg8145v5.manager.data.UsageMath
 import com.hg8145v5.manager.net.Device
 import com.hg8145v5.manager.net.RouterApi
@@ -58,5 +62,28 @@ class WatchTest {
         assertEquals(15L, UsageMath.delta((1L shl 32) - 5, 10, hour, 90_000)) // 32-bit counter rolled over
         assertEquals(10L, UsageMath.delta(6_000_000_000, 10, hour, 90_000))
         assertEquals(50L, UsageMath.delta(100, 150, hour, -1))               // uptime unreadable
+    }
+
+    @Test fun theRouterOfTheCurrentNetworkIsPicked() {
+        val home = RouterEntry("", "Home", "192.168.100.1"); val work = RouterEntry("r1", "Work", "192.168.100.1")
+        val other = RouterEntry("r2", "Other", "192.168.1.1"); val all = listOf(home, work, other)
+        val pins = mapOf("" to "aa", "r1" to "bb", "r2" to null)
+        assertEquals(work, RouterBook.match(all, pins, "192.168.100.1", "bb", ""))
+        assertEquals(home, RouterBook.match(all, pins, "192.168.100.1", "aa", "r1"))
+        assertEquals(other, RouterBook.match(all, pins, "192.168.1.1", null, ""))
+        assertNull(RouterBook.match(all, pins, "192.168.100.1", "stranger", ""))
+        assertNull(RouterBook.match(all, pins, "10.0.0.1", "aa", ""))
+        assertEquals(work, RouterBook.match(all, mapOf("" to "aa", "r1" to "aa"), "192.168.100.1", "aa", "r1"))
+        assertEquals(all, RouterBook.decode(RouterBook.encode(all)))
+    }
+
+    @Test fun equipmentAddresses() {
+        assertEquals("https://10.0.0.5", GearStore.cleanUrl(" 10.0.0.5 "))
+        assertEquals("http://10.0.0.5:8088/x", GearStore.cleanUrl("http://10.0.0.5:8088/x"))
+        assertNull(GearStore.cleanUrl("")); assertNull(GearStore.cleanUrl("intent://x")); assertNull(GearStore.cleanUrl("a b"))
+        assertEquals("10.0.0.5" to 443, GearStore.hostPort("https://10.0.0.5"))
+        assertEquals("10.0.0.5" to 8043, GearStore.hostPort("https://10.0.0.5:8043/login"))
+        val l = listOf(Gear("ap", "Floor 2", "https://10.0.0.5"))
+        assertEquals(l, GearStore.decode(GearStore.encode(l)))
     }
 }

@@ -49,6 +49,6 @@ jobs:
         run: |
           code=$((100 + CODE))
           cp app/build/outputs/apk/release/app-release.apk ONU-Manager-HG8145V5.apk
-          gh release create "v1.2.0-$code" ONU-Manager-HG8145V5.apk --target "$GITHUB_SHA" --latest \
-            --title "v1.2.0 (code $code)" \
+          gh release create "v1.3.0-$code" ONU-Manager-HG8145V5.apk --target "$GITHUB_SHA" --latest \
+            --title "v1.3.0 (code $code)" \
             --notes "sha256: $(sha256sum ONU-Manager-HG8145V5.apk | cut -d' ' -f1)"

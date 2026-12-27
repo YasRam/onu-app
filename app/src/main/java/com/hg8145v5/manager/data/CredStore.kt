@@ -24,9 +24,11 @@ data class Creds(val ip: String, val user: String, val pass: String)
  * which crashed the app at the very first frame. Direct Keystore AES-GCM keys are gated by
  * the system and don't fail that way — and building the key is deferred until real use.
  */
-class CredStore(context: Context) {
+class CredStore(context: Context, router: String = RouterBook(context).current) {
     private val ctx = context.applicationContext
-    private val prefs = ctx.getSharedPreferences("onu_settings", Context.MODE_PRIVATE)
+    private val prefs = ctx.getSharedPreferences(RouterBook.file("onu_settings", router), Context.MODE_PRIVATE)
+    /** Settings shared by all routers. */
+    private val app = ctx.getSharedPreferences("onu_settings", Context.MODE_PRIVATE)
 
     /** Master alias whose AES-GCM key lives in the Android Keystore. */
     private val keyAlias = "onu_master_v2"
@@ -100,12 +102,12 @@ class CredStore(context: Context) {
 
     // ---- plain settings (not secrets) ----
     var lang: String
-        get() = prefs.getString("lang", "en")!!
-        set(v) = prefs.edit().putString("lang", v).apply()
+        get() = app.getString("lang", "ar")!!
+        set(v) = app.edit().putString("lang", v).apply()
 
     var themeMode: String
-        get() = prefs.getString("theme", "system")!!
-        set(v) = prefs.edit().putString("theme", v).apply()
+        get() = app.getString("theme", "system")!!
+        set(v) = app.edit().putString("theme", v).apply()
 
     var fastLogin: Boolean
         get() = prefs.getBoolean("fast_login", false)

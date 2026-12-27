@@ -2,17 +2,20 @@ package com.hg8145v5.manager.watch
 
 import android.content.Context
 import com.hg8145v5.manager.data.CredStore
+import com.hg8145v5.manager.data.RouterBook
 import com.hg8145v5.manager.net.Device
 
 /** State of the new-device watch. Nothing here is secret: the password stays in [CredStore]. */
-class WatchStore(context: Context) {
+class WatchStore(context: Context, val router: String = RouterBook(context).current) {
     private val ctx = context.applicationContext
-    private val p = ctx.getSharedPreferences("onu_watch", Context.MODE_PRIVATE)
-    private val creds = CredStore(ctx)
+    private val p = ctx.getSharedPreferences(RouterBook.file("onu_watch", router), Context.MODE_PRIVATE)
+    private val app = ctx.getSharedPreferences("onu_watch", Context.MODE_PRIVATE)
+    private val creds = CredStore(ctx, router)
 
+    /** One switch for all routers. */
     var enabled: Boolean
-        get() = p.getBoolean("enabled", false)
-        set(v) = p.edit().putBoolean("enabled", v).apply()
+        get() = app.getBoolean("enabled", false)
+        set(v) = app.edit().putBoolean("enabled", v).apply()
 
     /** SHA-256 of the home router's certificate, learned at a login the user made by hand. */
     var certPin: String?
@@ -67,7 +70,7 @@ class WatchStore(context: Context) {
             val told = getMap("notified").toMutableMap()
             for (s in found) {
                 if (!WatchLogic.shouldNotify(told[s.device.mac]?.toLongOrNull(), now)) continue
-                if (WatchNotifier.stranger(ctx, lang, s)) told[s.device.mac] = now.toString()
+                if (WatchNotifier.stranger(ctx, lang, router, s)) told[s.device.mac] = now.toString()
             }
             putMap("notified", told)
             return found.size

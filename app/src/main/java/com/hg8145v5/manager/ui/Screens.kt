@@ -104,7 +104,7 @@ private data class Tip(
 )
 
 @Composable
-private fun tk() = LocalTokens.current
+internal fun tk() = LocalTokens.current
 
 /** Real versionName from the package manager (e.g. "2.5", or "2.5-debug" in debug builds). */
 @Composable
@@ -149,13 +149,14 @@ fun OnuApp(vm: RouterViewModel = viewModel()) {
     }
     // back: close the sheet first, then fall back to the previous screen (the browsing check
     // opens from Suggestions, so its back target is Suggestions), then Home, then exit
-    BackHandler(enabled = sheet != null || (vm.loggedIn && vm.screen != "home")) {
+    BackHandler(enabled = sheet == null && vm.showPlaces) { vm.showPlaces = false }
+    BackHandler(enabled = sheet != null || !vm.showPlaces && (vm.loggedIn && vm.screen != "home")) {
         if (sheet != null) sheet = null
         else if (vm.screen == "speed") vm.screen = "tips"
         else vm.screen = "home"
     }
     Box(Modifier.fillMaxSize().background(tk.surface2)) {
-        if (!vm.loggedIn) LoginScreen(vm) else MainScaffold(vm) { sheet = it }
+        if (vm.showPlaces) PlacesScreen(vm) else if (!vm.loggedIn) LoginScreen(vm) else MainScaffold(vm) { sheet = it }
 
         // toast
         vm.toast?.let { msg ->
@@ -195,7 +196,7 @@ private fun SplashScreen() {
 private fun LoginScreen(vm: RouterViewModel) {
     val tk = tk()
     val saved = remember { vm.savedCreds }
-    var ip by remember { mutableStateOf(saved?.ip ?: "") }
+    var ip by remember { mutableStateOf(saved?.ip ?: vm.currentEntry.ip) }
     var user by remember { mutableStateOf(saved?.user ?: "admin") }
     var pass by remember { mutableStateOf(saved?.pass ?: "") }
     var show by remember { mutableStateOf(false) }
@@ -205,7 +206,7 @@ private fun LoginScreen(vm: RouterViewModel) {
     val ctx = LocalContext.current.applicationContext
 
     LaunchedEffect(Unit) {
-        if (fast && saved != null) { vm.login(saved.ip, saved.user, saved.pass); return@LaunchedEffect }
+        if (fast && saved != null) { vm.login(saved.ip, saved.user, saved.pass, auto = true); return@LaunchedEffect }
         // auto-discover the router on the current network instead of hardcoding the gateway
         withContext(Dispatchers.IO) {
             val gw = gatewayIp(ctx)
@@ -229,7 +230,20 @@ private fun LoginScreen(vm: RouterViewModel) {
         Spacer(Modifier.height(4.dp))
         Text(s("Sign in with your admin account", "ادخل ببيانات حساب admin"),
             fontFamily = tk.ui, fontSize = 13.sp, color = tk.ink2)
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(18.dp))
+        PanelCard {
+            RowAction(WIcon.router, vm.routerTitle(vm.currentEntry),
+                s("Tap to switch router, or open a switch / access point", "اضغط لتغيير الراوتر أو فتح سويتش / أكسس بوينت"),
+                tk.accent, tk.accentSoft) { vm.showPlaces = true }
+        }
+        vm.unknownGateway?.let { gw ->
+            Spacer(Modifier.height(10.dp))
+            PanelCard {
+                RowAction(WIcon.plus, s("New network: $gw", "شبكة جديدة: $gw"),
+                    s("Tap to save its router", "اضغط لإضافة الراوتر بتاعها"), tk.warn, tk.warnSoft) { vm.addRouter("", gw) }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
 
         Field(vm, s("Router address", "عنوان الراوتر"), ip, { ip = it }, mono = true,
             trailing = {
@@ -276,6 +290,12 @@ private fun LoginScreen(vm: RouterViewModel) {
         if (vm.loginError.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Text(vm.loginError, fontFamily = tk.ui, fontSize = 12.sp, color = tk.bad, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            Text(s("Signing in here works on Huawei HG8145V5 only. For any other model open its own page:",
+                "الدخول من هنا بيشتغل على Huawei HG8145V5 بس. لو موديل تاني افتح صفحته:"),
+                fontFamily = tk.ui, fontSize = 12.sp, color = tk.ink2, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            GhostButton(s("Open router page", "افتح صفحة الراوتر"), Modifier.fillMaxWidth()) { openPage(ctx, "http://${ip.trim()}") }
         }
         Spacer(Modifier.height(20.dp))
         Text(s("Direct local HTTPS connection to your router", "اتصال محلي مباشر بالراوتر عبر HTTPS"),
@@ -297,7 +317,7 @@ private fun MainScaffold(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).clickable { vm.showPlaces = true }) {
                 Text(
                     when (vm.screen) {
                         "devices" -> s("Devices", "الأجهزة"); "protect" -> s("Settings", "الإعدادات")
@@ -306,7 +326,7 @@ private fun MainScaffold(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
                         else -> s("Home", "الرئيسية")
                     }, fontFamily = tk.ui, fontWeight = FontWeight.W700, fontSize = 19.sp, color = tk.ink
                 )
-                Text("${vm.routerModel.ifEmpty { "HG8145V5" }} · ${vm.routerHost.ifEmpty { "auto" }}",
+                Text("${vm.routerTitle(vm.currentEntry)} · ${vm.routerHost.ifEmpty { "auto" }} ▾",
                     fontFamily = tk.mono, fontSize = 11.sp, color = tk.ink2, maxLines = 1)
             }
             ConnPill(vm)
@@ -446,13 +466,6 @@ private fun TipsScreen(vm: RouterViewModel) {
                 s("Apply $real", "تطبيق $real")
             ) { vm.applyMtu(real) })
         }
-        if (vm.probeState == "unsupported" && vm.mtu != null && vm.mtu != 1450) add(Tip(
-            WIcon.info, "info",
-            s("Apply the measured MTU (1450)", "طبّق الـ MTU المقيس (1450)"),
-            s("This phone's ping can't run the DF sweep. Based on our earlier measurement on your line, the safe value is 1450 bytes.",
-                "فحص الـ ping على الموبايل ده مش بيدعم قياس DF. بناءً على القياس اللي عملناه قبل كده على خطك، القيمة الآمنة 1450 بايت."),
-            s("Apply 1450", "تطبيق 1450")
-        ) { vm.applyMtu(1450) })
         if (vm.probeState == "failed") add(Tip(
             WIcon.info, "info",
             s("Ping test got no reply", "فحص الـ ping مافيش رد"),
@@ -845,7 +858,7 @@ private fun uptimeHuman(sec: Long, lang: String): String {
     }
 }
 
-@Composable private fun RowAction(icon: ImageVector, title: String, sub: String, fg: Color, bg: Color, onClick: () -> Unit) {
+@Composable internal fun RowAction(icon: ImageVector, title: String, sub: String, fg: Color, bg: Color, onClick: () -> Unit) {
     val tk = tk()
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(bg), Alignment.Center) {
@@ -1017,6 +1030,9 @@ private fun ProtectionScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(s("Advanced page. You don't need it for daily use, and everything here restarts the router.",
+            "صفحة متقدمة. مش محتاجها في الاستخدام اليومي، وأي تعديل فيها بيعمل ريستارت للراوتر."),
+            fontFamily = tk.ui, fontSize = 13.sp, color = tk.warn)
         SectionHeader(s("DNS", "DNS")) { Badge(s("Restarts", "يعيد التشغيل"), tk.warn, tk.warnSoft) }
         Text(s("Pick a DNS — applied to every device.", "اختر DNS — يُطبَّق على كل الأجهزة."),
             fontFamily = tk.ui, fontSize = 12.sp, color = tk.ink2)
@@ -1215,6 +1231,12 @@ private fun MoreScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
     var led by remember { mutableStateOf(true) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PanelCard {
+            RowAction(WIcon.router, s("Routers & equipment", "الراوترات والأجهزة"),
+                s("Switch router, open switches and access points", "غيّر الراوتر، وافتح السويتشات والأكسس بوينت"),
+                tk.accent, tk.accentSoft) { vm.showPlaces = true }
+        }
+        SelfTestCard(vm)
         SectionHeader(s("Wi-Fi & settings", "الواي فاي والإعدادات"), null)
         PanelCard {
             Row(
@@ -1343,7 +1365,6 @@ private fun MoreScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
         SectionHeader(s("Device info", "معلومات الجهاز")) { Badge(s("Live", "مباشر"), tk.accent, tk.accentSoft) }
         PanelCard {
             KV(s("Model", "الموديل"), vm.routerModel.ifEmpty { "HG8145V5" }); Divider2()
-            KV(s("Firmware", "الفيرموير"), "V5R022C10S203"); Divider2()
             KV(s("Serial number", "الرقم التسلسلي"), vm.serial ?: "—")
         }
         WarnButton(s("Restart router", "إعادة تشغيل الراوتر")) { setSheet(rebootConfirm(vm)) }
@@ -1853,7 +1874,7 @@ private fun RestartOverlay(vm: RouterViewModel) {
 }
 
 /* ============ SHARED WIDGETS ============ */
-@Composable private fun IconBtn(icon: ImageVector, cd: String, onClick: () -> Unit) {
+@Composable internal fun IconBtn(icon: ImageVector, cd: String, onClick: () -> Unit) {
     val tk = tk()
     Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(tk.panel)
         .border(1.dp, tk.line, RoundedCornerShape(9.dp)).clickable(onClick = onClick), Alignment.Center) {
@@ -1889,7 +1910,7 @@ private fun RestartOverlay(vm: RouterViewModel) {
     }
 }
 
-@Composable private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)?) {
+@Composable internal fun SectionHeader(title: String, trailing: (@Composable () -> Unit)?) {
     val tk = tk()
     Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, fontFamily = tk.ui, fontWeight = FontWeight.W700, fontSize = 14.5.sp, color = tk.ink, modifier = Modifier.weight(1f))
@@ -1904,7 +1925,7 @@ private fun RestartOverlay(vm: RouterViewModel) {
         modifier = Modifier.size(size).scale(scaleX = if (rtl) -1f else 1f, scaleY = 1f))
 }
 
-@Composable private fun Badge(text: String, fg: Color, bg: Color) {
+@Composable internal fun Badge(text: String, fg: Color, bg: Color) {
     val tk = tk()
     Row(Modifier.clip(CircleShape).background(bg).padding(horizontal = 9.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(6.dp).clip(CircleShape).background(fg)); Spacer(Modifier.width(5.dp))
@@ -1919,7 +1940,7 @@ private fun RestartOverlay(vm: RouterViewModel) {
     }
 }
 
-@Composable private fun PanelCard(m: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+@Composable internal fun PanelCard(m: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val tk = tk()
     Column(
         m.shadow(6.dp, RoundedCornerShape(18.dp), clip = false, ambientColor = Color(0x14101E2D), spotColor = Color(0x14101E2D))
@@ -1928,7 +1949,7 @@ private fun RestartOverlay(vm: RouterViewModel) {
     )
 }
 
-@Composable private fun Divider2() { val tk = tk(); Box(Modifier.fillMaxWidth().height(1.dp).background(tk.line)) }
+@Composable internal fun Divider2() { val tk = tk(); Box(Modifier.fillMaxWidth().height(1.dp).background(tk.line)) }
 
 @Composable
 private fun ColumnScope.GuestBody(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
@@ -2103,7 +2124,7 @@ private fun ColumnScope.GuestBody(vm: RouterViewModel, setSheet: (Sheet?) -> Uni
     }
 }
 
-@Composable private fun Field(
+@Composable internal fun Field(
     vm: RouterViewModel, label: String, value: String, onChange: (String) -> Unit,
     mono: Boolean = false, password: Boolean = false, keyboard: KeyboardType = KeyboardType.Text,
     placeholder: String? = null, trailing: (@Composable () -> Unit)? = null
@@ -2129,7 +2150,7 @@ private fun ColumnScope.GuestBody(vm: RouterViewModel, setSheet: (Sheet?) -> Uni
     }
 }
 
-@Composable private fun PrimaryButton(text: String, icon: ImageVector?, loading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+@Composable internal fun PrimaryButton(text: String, icon: ImageVector?, loading: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val tk = tk()
     Box(
         Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(14.dp))
@@ -2161,7 +2182,7 @@ private fun ColumnScope.GuestBody(vm: RouterViewModel, setSheet: (Sheet?) -> Uni
     }
 }
 
-@Composable private fun GhostButton(text: String, m: Modifier, onClick: () -> Unit) {
+@Composable internal fun GhostButton(text: String, m: Modifier, onClick: () -> Unit) {
     val tk = tk()
     Box(m.height(48.dp).clip(RoundedCornerShape(14.dp)).background(tk.surface3).clickable(onClick = onClick), Alignment.Center) {
         Text(text, color = tk.ink, fontFamily = tk.ui, fontWeight = FontWeight.W700, fontSize = 15.sp)
