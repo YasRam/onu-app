@@ -543,7 +543,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             toast(applying)
             val r = try { withSession { work() } } catch (e: Exception) { WriteResult.Failed(e.message ?: "error") }
             when (r) {
-                is WriteResult.Success -> toast("$ok ✓")
+                is WriteResult.Success -> { toast("$ok ✓"); fetchDevices() }   // show it right away
                 // the router answered with an error code — never report this as success
                 is WriteResult.ParamError -> toast(t("Router rejected it (", "الراوتر رفضها (") + r.code + ")")
                 is WriteResult.Denied -> toast(t("Not permitted (", "مرفوض (") + r.code + ")")
@@ -565,7 +565,6 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
             if (devices.any { it.mac.equals(mac, true) && WatchLogic.isOwn(it, own) }) WriteResult.Failed("own")
             else api.blockMac(mac, name)
         }
-        viewModelScope.launch { delay(1500); refresh() }
     }
 
     /** Un-block a device: delete its MAC-filter entry on the router. */
@@ -574,7 +573,6 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         instant(t("Unblocking…", "جاري فك الحجب…"), t("Device unblocked", "تم فك الحجب")) {
             api.unblockMac(key)
         }
-        viewModelScope.launch { delay(1200); refresh() }
     }
 
 
