@@ -68,7 +68,8 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     private fun identity(html: String): String? =
         modelOf(html)?.let { m -> "zte:$m" + (tlsCert?.takeIf { base.startsWith("https") }?.let { "#$it" } ?: "") }
 
-    private fun page(lp: String): String = alive(send("/getpage.lua?pid=1002&nextpage=$lp"))
+    /** Not checked for an expired session: a page's own script may mention the login form. The data request after it is. */
+    private fun page(lp: String): String = send("/getpage.lua?pid=1002&nextpage=$lp")
 
     /** The firmware only answers a data request after the page it belongs to was opened. */
     @Synchronized private fun read(lp: String, data: String): List<Map<String, String>> {
@@ -118,11 +119,15 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
             .add("Username", user).add("Password", sha256(pass + nonce))
             .add("action", "login").add("_sessionTOKEN", loginToken(html)).build()
         val answer = send("/") { post(form) }
-        loggedIn = !isLoginPage(answer) && answer.isNotBlank()
+        // some firmwares keep the login form's names inside the main page, so ask for data before giving up
+        val data = if (isLoginPage(answer)) runCatching { page("home_t.lp"); send("/common_page/home_wlanDevice_lua.lua") }.getOrDefault("") else ""
+        loggedIn = answer.isNotBlank() &&
+            (!isLoginPage(answer) || ("<ajax_response_xml_root" in data && "SessionTimeout" !in data))
         if (!loggedIn) {
             loginRejected = true
             loginNote = Regex("""login_err_msg\s*=\s*["']([^"']{1,80})""").find(answer)?.groupValues?.get(1)?.let(::unescape)
-                ?: "ZTE, ${answer.length} B"
+                ?: ("ZTE, ${html.length} > ${answer.length} B, token ${loginToken(html).length}, nonce ${nonce.length}, " +
+                    "logoff ${"IF_LogOff" in answer}, menu ${"menu_items" in answer}, data ${data.length} B")
         }
         return loggedIn
     }
@@ -247,7 +252,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
             if ("_sessionTmpToken" !in html && "logintoken_lua" !in html && "ZXHN" !in html) null
             else Regex("""ZXHN\s+[A-Z0-9]+(?:\s+V[0-9.]+)?""").find(html)?.value?.trim() ?: "ZTE"
 
-        fun isLoginPage(html: String) = html.contains("Frm_Username", true) || "loginWrapper" in html
+        fun isLoginPage(html: String) = html.contains("Frm_Username", true)
 
         fun unescape(s: String) = s.replace(Regex("""\\x([0-9a-fA-F]{2})""")) { it.groupValues[1].toInt(16).toChar().toString() }
 
