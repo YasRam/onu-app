@@ -153,11 +153,24 @@ private fun Line(title: String, sub: String, badge: String?, good: Boolean, onEd
 @Composable
 internal fun SelfTestCard(vm: RouterViewModel) {
     val tk = tk()
+    val ctx = LocalContext.current
     fun s(en: String, ar: String) = tr(vm.lang, en, ar)
     PanelCard {
         RowAction(WIcon.search, s("What works on this router?", "إيه اللي شغال على الراوتر ده؟"),
             if (vm.checking) s("Checking…", "جاري الفحص…") else s("Reads only, changes nothing", "قراية بس، مش بيغيّر حاجة"),
             tk.accent, tk.accentSoft) { vm.selfTest() }
+        if (vm.isZte) {
+            Divider2()
+            RowAction(WIcon.search, s("Send the page check", "ابعت فحص الصفحات"),
+                if (vm.reporting) s("Reading the pages, about a minute…", "بيقرا الصفحات، حوالي دقيقة…")
+                else s("Field names only, no passwords", "أسماء الخانات بس، من غير باسوردات"),
+                tk.accent, tk.accentSoft) {
+                vm.routerReport { text ->
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                    runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
+                }
+            }
+        }
         vm.checks.forEach { c ->
             Divider2()
             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
