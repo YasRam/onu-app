@@ -40,9 +40,17 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     /** The number the router's own script puts in page addresses; it differs between firmwares. */
     private var pid = "1002"
 
-    override fun useSockets(sf: SocketFactory?) { super.useSockets(sf); http = client(sf); base = "" }
+    private var sockets: SocketFactory? = null
+    /** The login page the probe just loaded, so signing in right after does not load it again. */
+    private var fresh: Pair<Long, String>? = null
+
+    override fun useSockets(sf: SocketFactory?) {
+        super.useSockets(sf)
+        if (sf === sockets) return
+        sockets = sf; http = client(sf); base = ""; fresh = null
+    }
     override fun hasSession() = loggedIn
-    override fun clearSession() { loggedIn = false; cookies.clear() }
+    override fun clearSession() { loggedIn = false; if (fresh == null) cookies.clear() }
 
     // ---- requests ----
     private fun send(path: String, build: Request.Builder.() -> Unit = {}): String {
@@ -78,13 +86,23 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     /** Opens the front page on whichever scheme the router answers, and remembers it. */
     private fun front(): String {
         if (base.isNotEmpty()) return send("/")
-        var last: Exception? = null
-        for (scheme in listOf("http", "https")) {
-            base = "$scheme://$host"
-            try { val html = send("/"); if (modelOf(html) != null) return html } catch (e: Exception) { last = e }
-        }
+        val tried = ArrayList<String>()
+        val known = synchronized(schemes) { schemes[host] }
+        val normal = http
+        // short waits while looking: a closed port must not hold up the one that answers
+        http = normal.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+        try {
+            for (scheme in listOf("http", "https").sortedByDescending { it == known }) {
+                base = "$scheme://$host"
+                try {
+                    val html = send("/")
+                    if (modelOf(html) != null) { synchronized(schemes) { schemes[host] = scheme }; return html }
+                    tried += "$scheme $trail"
+                } catch (e: Exception) { tried += "$scheme ${e.javaClass.simpleName}" }
+            }
+        } finally { http = normal }
         base = ""
-        throw last ?: java.io.IOException("not a ZTE page")
+        throw java.io.IOException(tried.joinToString(", "))
     }
 
     private fun identity(html: String): String? =
@@ -117,7 +135,12 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     }
 
     // ---- session ----
-    override fun probeUp() = runCatching { seenCert = identity(front()) ?: return false; true }.getOrDefault(false)
+    @Synchronized override fun probeUp() = runCatching {
+        val html = front()
+        seenCert = identity(html) ?: return false
+        if (isLoginPage(html)) fresh = System.currentTimeMillis() to html
+        true
+    }.getOrDefault(false)
     override fun productName() = seenCert?.removePrefix("zte:")?.substringBefore('#')
 
     @Synchronized override fun login(): Boolean {
@@ -126,9 +149,10 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         synchronized(lastTry) {
             val wait = (lastTry[host] ?: 0L) + 10_000 - System.currentTimeMillis()
             if (wait in 1..10_000) Thread.sleep(wait)
-            lastTry[host] = System.currentTimeMillis()
         }
-        val html = try { front() } catch (e: Exception) { loginNote = "no answer: ${e.javaClass.simpleName}"; throw e }
+        val ready = fresh?.takeIf { System.currentTimeMillis() - it.first < 15_000 }?.second
+        fresh = null
+        val html = ready ?: try { front() } catch (e: Exception) { loginNote = "no answer: ${e.message}"; throw e }
         seenCert = identity(html)
         if (pinnedCert != null && pinnedCert != seenCert) { loginNote = "another router"; return false }
         val locked = Regex("""DiaplayLockTime\s*=\s*"?(\d+)""").find(html)?.groupValues?.get(1)?.toInt() ?: 0
@@ -144,6 +168,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
             .add("action", "login")
         // older firmware (EG1T2_TE) has no token in its login form
         if (formHasToken(html)) form.add("_sessionTOKEN", loginToken(html))
+        synchronized(lastTry) { lastTry[host] = System.currentTimeMillis() }
         val answer = send("/") { post(form.build()) }
         val how = "HTTP $trail, cookies ${cookies.size}"
         // some firmwares keep the login form's names inside the main page, so ask for data before giving up
@@ -348,9 +373,12 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         private val MAC = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
         private val lastTry = HashMap<String, Long>()
 
-        /** Does a ZTE of this generation answer at [host]? */
-        fun answersAt(host: String, sf: SocketFactory?): Boolean =
-            runCatching { ZteApi(host, "", "").also { it.useSockets(sf) }.probeUp() }.getOrDefault(false)
+        /** Whether each address answered on http or https last time. */
+        private val schemes = HashMap<String, String>()
+
+        /** A client for the ZTE of this generation at [host], or null when something else answers there. */
+        fun at(host: String, user: String, pass: String, sf: SocketFactory?): ZteApi? =
+            ZteApi(host, user, pass).also { it.useSockets(sf) }.takeIf { it.probeUp() }
 
         fun modelOf(html: String): String? =
             if ("_sessionTmpToken" !in html && "logintoken_lua" !in html && "ZXHN" !in html) null

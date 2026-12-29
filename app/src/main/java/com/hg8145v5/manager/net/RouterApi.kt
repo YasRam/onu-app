@@ -919,8 +919,7 @@ open class RouterApi(
     companion object {
         /** The client that speaks the language of whatever router answers at [host]. */
         fun forAddress(host: String, user: String, pass: String, sf: javax.net.SocketFactory?): RouterApi =
-            (if (ZteApi.answersAt(host, sf)) ZteApi(host, user, pass) else RouterApi(host, user, pass))
-                .also { it.useSockets(sf) }
+            ZteApi.at(host, user, pass, sf) ?: RouterApi(host, user, pass).also { it.useSockets(sf) }
 
         /**
          * true = whitelist, false = blacklist, null = the page did not say.
