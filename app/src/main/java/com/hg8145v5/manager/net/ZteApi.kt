@@ -35,6 +35,10 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
     private var http = client(null)
     private val cookies = LinkedHashMap<String, String>()
     private var loggedIn = false
+    private var redirect: String? = null
+    private var trail = ""
+    /** The number the router's own script puts in page addresses; it differs between firmwares. */
+    private var pid = "1002"
 
     override fun useSockets(sf: SocketFactory?) { super.useSockets(sf); http = client(sf); base = "" }
     override fun hasSession() = loggedIn
@@ -42,13 +46,31 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
 
     // ---- requests ----
     private fun send(path: String, build: Request.Builder.() -> Unit = {}): String {
-        val req = Request.Builder().url(base + path).header("Referer", "$base/")
+        trail = ""
+        var url = base + path
+        var body = exchange(url, build)
+        // Followed by hand: the answer to a login is a redirect that carries the new session cookie,
+        // and the page it leads to has to be asked for with that cookie.
+        repeat(4) {
+            val next = redirect ?: return body
+            url = java.net.URL(java.net.URL(url), next).toString()
+            if (!url.startsWith("$base/")) return "" // other scheme or host
+            body = exchange(url) {}
+        }
+        return body
+    }
+
+    /** One request. Leaves where it redirects to in [redirect] and adds the status to [trail]. */
+    private fun exchange(url: String, build: Request.Builder.() -> Unit): String {
+        val req = Request.Builder().url(url).header("Referer", "$base/")
         if (cookies.isNotEmpty()) req.header("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
         req.apply(build)
         http.newCall(req.build()).execute().use { r ->
             r.headers("Set-Cookie").forEach { c ->
                 val kv = c.substringBefore(';'); cookies[kv.substringBefore('=').trim()] = kv.substringAfter('=', "")
             }
+            trail = (trail + " " + r.code).trim()
+            redirect = if (r.code in 301..303 || r.code == 307) r.header("Location") else null
             return r.body?.string().orEmpty()
         }
     }
@@ -69,7 +91,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         modelOf(html)?.let { m -> "zte:$m" + (tlsCert?.takeIf { base.startsWith("https") }?.let { "#$it" } ?: "") }
 
     /** Not checked for an expired session: a page's own script may mention the login form. The data request after it is. */
-    private fun page(lp: String): String = send("/getpage.lua?pid=1002&nextpage=$lp")
+    private fun page(lp: String): String = send("/getpage.lua?pid=$pid&nextpage=$lp")
 
     /** The firmware only answers a data request after the page it belongs to was opened. */
     @Synchronized private fun read(lp: String, data: String): List<Map<String, String>> {
@@ -106,19 +128,24 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
             if (wait in 1..10_000) Thread.sleep(wait)
             lastTry[host] = System.currentTimeMillis()
         }
-        val html = front()
+        val html = try { front() } catch (e: Exception) { loginNote = "no answer: ${e.javaClass.simpleName}"; throw e }
         seenCert = identity(html)
         if (pinnedCert != null && pinnedCert != seenCert) { loginNote = "another router"; return false }
         val locked = Regex("""DiaplayLockTime\s*=\s*"?(\d+)""").find(html)?.groupValues?.get(1)?.toInt() ?: 0
         if (locked > 0) { loginNote = "locked, wait $locked s"; return false }
+
+        pid = Regex("""getpage\.lua\?pid=(\d+)&nextpage="\s*\+""").find(html)?.groupValues?.get(1) ?: "1002"
 
         val nonce = send("/function_module/login_module/login_page/logintoken_lua.lua")
             .replace(Regex("<[^>]+>"), "").trim()
         if (nonce.isEmpty()) { loginNote = "no login token"; return false }
         val form = FormBody.Builder()
             .add("Username", user).add("Password", sha256(pass + nonce))
-            .add("action", "login").add("_sessionTOKEN", loginToken(html)).build()
-        val answer = send("/") { post(form) }
+            .add("action", "login")
+        // older firmware (EG1T2_TE) has no token in its login form
+        if (formHasToken(html)) form.add("_sessionTOKEN", loginToken(html))
+        val answer = send("/") { post(form.build()) }
+        val how = "HTTP $trail, cookies ${cookies.size}"
         // some firmwares keep the login form's names inside the main page, so ask for data before giving up
         val data = if (isLoginPage(answer)) runCatching { page("home_t.lp"); send("/common_page/home_wlanDevice_lua.lua") }.getOrDefault("") else ""
         loggedIn = answer.isNotBlank() &&
@@ -126,8 +153,7 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         if (!loggedIn) {
             loginRejected = true
             loginNote = Regex("""login_err_msg\s*=\s*["']([^"']{1,80})""").find(answer)?.groupValues?.get(1)?.let(::unescape)
-                ?: ("ZTE, ${html.length} > ${answer.length} B, token ${loginToken(html).length}, nonce ${nonce.length}, " +
-                    "logoff ${"IF_LogOff" in answer}, menu ${"menu_items" in answer}, data ${data.length} B")
+                ?: "ZTE, $how, ${html.length} > ${answer.length} B, page ${status(answer)}, pid $pid, data ${data.length} B"
         }
         return loggedIn
     }
@@ -205,6 +231,28 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
 
     override fun reboot() = write("ManagDiag_DeviceManag_t.lp", "deviceManag_lua.lua", "Restart", emptyList()) is WriteResult.Success
 
+    // ---- report: what this firmware's pages are made of ----
+    /** Names of pages, fields and choices, without names, passwords or addresses. Only GET requests. */
+    @Synchronized fun report(): String {
+        val out = StringBuilder("${productName()} pid=$pid\n")
+        val main = send("/")
+        val known = LinkedHashSet(REPORT_PAGES)
+        PAGE.findAll(main).forEach { known += it.value }
+        val wanted = known.filter { p -> p in REPORT_PAGES || REPORT_MORE.containsMatchIn(p) }.take(22)
+        out.append("all pages: ${known.joinToString(" ")}\n")
+        for (lp in wanted) {
+            val html = runCatching { page(lp) }.getOrElse { out.append("\n## $lp ${it.javaClass.simpleName}\n"); null } ?: continue
+            out.append("\n## $lp HTTP $trail ${html.length} B\n")
+            if (isLoginPage(html)) { out.append("login page\n"); continue }
+            out.append(outline(html))
+            DATA.findAll(html).map { entities(it.value) }.distinct().filterNot(RISKY::containsMatchIn).take(12).forEach { data ->
+                val xml = runCatching { send("/common_page/$data") }.getOrDefault("")
+                out.append("> $data HTTP $trail ${xml.length} B\n").append(shape(xml))
+            }
+        }
+        return out.toString().take(60_000)
+    }
+
     // ---- not available on this router ----
     override fun optic(): Pair<String, String>? = null
     override fun serialNumber(): String? = null
@@ -229,10 +277,10 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         }
         val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), SecureRandom()) }
         val anyTls = ConnectionSpec.Builder(ConnectionSpec.COMPATIBLE_TLS).allEnabledTlsVersions().allEnabledCipherSuites().build()
-        val b = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+        val b = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
             .sslSocketFactory(ssl.socketFactory, trust).hostnameVerifier(HostnameVerifier { _, _ -> true })
             .connectionSpecs(listOf(anyTls, ConnectionSpec.CLEARTEXT)) // old firmware speaks old TLS
-            .followSslRedirects(false)
+            .followRedirects(false).followSslRedirects(false)
         if (sf != null) b.socketFactory(sf)
         return b.build()
     }
@@ -241,6 +289,62 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
         private const val FILTER = "Localnet_WlanAdvanced_t.lp"
         private const val RULES = "Localnet_WlanAdvanced_MACFilterRule_lua.lua"
         private const val POLICY = "Localnet_WlanAdvanced_MACFilterACLPolicy_lua.lua"
+        private val REPORT_PAGES = listOf("home_t.lp", "Localnet_WlanBasicUser_t.lp", "Localnet_WlanBasicAd_t.lp", FILTER,
+            "Localnet_LocalnetStatusUser_t.lp", "Localnet_LocalnetStatusAd_t.lp", "Localnet_LanMgrIpv4_t.lp",
+            "Internet_AdminInternetStatus_DSL_t.lp", "Internet_QoS_DownLimit_t.lp", "Internet_QoS_Basic_t.lp",
+            "Internet_Dsl_t.lp", "ManagDiag_StatusManag_t.lp")
+        private val REPORT_MORE = Regex("(?i)wlan|limit|speed|status|dns|traffic|internet_internet")
+        private val PAGE = Regex("""\b\w+_t\.lp\b""")
+        private val DATA = Regex("""\b\w+_lua\.lua(?:\?[\w=&;]*)?""")
+        private val RISKY = Regex("(?i)reboot|restart|reset|restore|upgrade|backup|devicemanag|logoff|logintoken|diag")
+        private val PRIVATE = Regex("(?i)key|pass|psk|pin|ssid|user|name|serial|alias|secret|addr|mac|token|account")
+
+        /** Form fields with their choices, and the names of the page's own functions. */
+        fun outline(html: String): String {
+            val out = StringBuilder()
+            fun attr(tag: String, a: String) = Regex("""\b$a\s*=\s*["']([^"']*)["']""").find(tag)?.groupValues?.get(1).orEmpty()
+            Regex("(?is)<(input|select|textarea)\\b[^>]*>").findAll(html).forEach { m ->
+                val tag = m.value; val id = attr(tag, "id").ifEmpty { attr(tag, "name") }
+                if (id.isEmpty()) return@forEach
+                out.append("- $id ${attr(tag, "type").ifEmpty { m.groupValues[1].lowercase() }}")
+                if ("PostIgnore" in tag) out.append(" ignored")
+                if (m.groupValues[1].equals("select", true)) {
+                    val end = html.indexOf("</select>", m.range.last, true).takeIf { it > 0 } ?: m.range.last
+                    out.append(" [${Regex("""(?i)<option[^>]*value\s*=\s*["']([^"']*)["']""").findAll(html.substring(m.range.last, end))
+                        .take(20).joinToString("|") { kind(id, it.groupValues[1]) }}]")
+                }
+                out.append('\n')
+            }
+            val fns = Regex("""function\s+(\w+)""").findAll(html).map { it.groupValues[1] }.distinct().take(40).toList()
+            if (fns.isNotEmpty()) out.append("functions: ${fns.joinToString(" ")}\n")
+            return out.toString()
+        }
+
+        /** The objects and fields of a data answer, each value replaced by what kind of value it is. */
+        fun shape(xml: String): String {
+            val out = StringBuilder()
+            val objs = Regex("(?s)<(OBJ_\\w+)>(.*?)</\\1>").findAll(xml).toList()
+            if (objs.isEmpty()) out.append("  no objects${if ("SessionTimeout" in xml) ", SessionTimeout" else ""}\n")
+            objs.forEach { o ->
+                val rows = rows(o.groupValues[2])
+                out.append("  ${o.groupValues[1]} x${rows.size}\n")
+                rows.take(if (rows.any { "BeaconType" in it || "ACLPolicy" in it }) 8 else 1).forEach { r ->
+                    out.append("    " + r.entries.joinToString(", ") { "${it.key}=${kind(it.key, it.value)}" } + "\n")
+                }
+            }
+            return out.toString()
+        }
+
+        private fun kind(name: String, v: String): String = when {
+            v.isEmpty() -> "''"
+            name == "_InstID" && Regex("[A-Za-z0-9_.]{1,60}").matches(v) -> v
+            PRIVATE.containsMatchIn(name) -> "text${v.length}"
+            v.length <= 4 && v.all(Char::isDigit) -> v
+            v.all(Char::isDigit) -> "num${v.length}"
+            Regex("[A-Za-z][A-Za-z0-9_/-]{0,19}").matches(v) -> v
+            else -> "text${v.length}"
+        }
+
         private val MAC = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
         private val lastTry = HashMap<String, Long>()
 
@@ -250,9 +354,18 @@ class ZteApi(host: String, private val user: String, private val pass: String) :
 
         fun modelOf(html: String): String? =
             if ("_sessionTmpToken" !in html && "logintoken_lua" !in html && "ZXHN" !in html) null
-            else Regex("""ZXHN\s+[A-Z0-9]+(?:\s+V[0-9.]+)?""").find(html)?.value?.trim() ?: "ZTE"
+            else Regex("""ZXHN\s+[A-Z0-9]+(?:\s+V[0-9.]+)?""").find(entities(html))?.value?.trim() ?: "ZTE"
 
-        fun isLoginPage(html: String) = html.contains("Frm_Username", true)
+        /** What the page says it is: showloginPage, showWizardPage or showCommonPage; null on firmwares that do not say. */
+        fun status(html: String): String? =
+            Regex("""var\s+NowStatus\s*=\s*"((?:\\x[0-9a-fA-F]{2}|\w)+)"""").find(html)?.groupValues?.get(1)?.let(::unescape)
+
+        fun isLoginPage(html: String) = status(html)?.let { it == "showloginPage" } ?: html.contains("Frm_Username", true)
+
+        fun formHasToken(html: String) = Regex("""addParameter\("_sessionTOKEN"""").containsMatchIn(html)
+
+        /** Some firmwares write their title as &#90;&#88;... */
+        fun entities(s: String) = s.replace(Regex("""&#(\d{2,3});""")) { it.groupValues[1].toInt().toChar().toString() }
 
         fun unescape(s: String) = s.replace(Regex("""\\x([0-9a-fA-F]{2})""")) { it.groupValues[1].toInt(16).toChar().toString() }
 

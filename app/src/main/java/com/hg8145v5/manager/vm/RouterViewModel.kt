@@ -225,6 +225,20 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    var reporting by mutableStateOf(false); private set
+
+    /** The structure of the router's pages, so support for more of them can be written. ZTE only. */
+    fun routerReport(done: (String) -> Unit) {
+        val zte = api as? ZteApi ?: return
+        if (reporting) return
+        reporting = true
+        viewModelScope.launch {
+            val text = try { withSession { zte.liveDevices(); zte.report() } } catch (e: Exception) { null }
+            reporting = false
+            if (text != null) done(text) else toast(t("The check failed", "الفحص فشل"))
+        }
+    }
+
     fun setTheme(m: String) { themeMode = m; store.themeMode = m }
 
     var toast by mutableStateOf<String?>(null)
